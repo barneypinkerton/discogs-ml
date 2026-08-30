@@ -139,7 +139,7 @@ def _ask_vibe_profile(config) -> Path | None:
         print("  No folder given — skipping vibe profile.")
         return None
 
-    music_dir = Path(music_dir_str.replace("\\ ", " ")).expanduser().resolve()
+    music_dir = Path(music_dir_str.strip().replace("\\ ", " ")).expanduser().resolve()
     if not music_dir.is_dir():
         print(f"  Folder not found: {music_dir} — skipping.")
         return None

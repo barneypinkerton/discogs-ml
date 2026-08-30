@@ -70,9 +70,27 @@ class DiscoverConfig:
     candidate_pool_limit: int = 50_000
     compilation_pool_fraction: float = 0.10
     discovery_pool_fraction: float = 0.25
+    preferred_style_pool_fraction: float = 0.20
     min_style_match_count: int = 3
     genre: str = "Electronic"
     sql_batch_size: int = 500
+
+
+@dataclass
+class PreferencesConfig:
+    preferred_styles: list[str] = field(default_factory=list)
+    preferred_countries: list[str] = field(default_factory=list)
+    year_from: int | None = None
+    year_to: int | None = None
+    boost_strength: float = 1.0
+
+    def is_empty(self) -> bool:
+        return (
+            not self.preferred_styles
+            and not self.preferred_countries
+            and self.year_from is None
+            and self.year_to is None
+        )
 
 
 @dataclass
@@ -91,8 +109,8 @@ class AudioConfig:
 class ScoreConfig:
     max_per_artist: int = 2
     max_per_label: int = 3
-    top_n_export: int = 300
-    enrich_have_want_limit: int = 300
+    top_n_export: int = 100
+    enrich_have_want_limit: int = 100
     desirability_weight: float = 0.25
     overknown_penalty_weight: float = 0.6
     overknown_threshold: int = 500
@@ -113,6 +131,7 @@ class AppConfig:
     discover: DiscoverConfig
     score: ScoreConfig
     audio: AudioConfig
+    preferences: PreferencesConfig = field(default_factory=PreferencesConfig)
     pipeline_default_stages: list[str] = field(default_factory=list)
     label_graph_parse_progress_every: int = 500_000
     repo_root: Path = field(default_factory=lambda: _REPO_ROOT)
@@ -199,6 +218,7 @@ def load_config(config_path: Path | None = None) -> AppConfig:
     discover_raw = raw.get("discover", {})
     score_raw = raw.get("score", {})
     audio_raw = raw.get("audio", {})
+    preferences_raw = raw.get("preferences", {}) or {}
     pipeline = raw.get("pipeline", {})
     label_graph = raw.get("label_graph", {})
 
@@ -245,6 +265,9 @@ def load_config(config_path: Path | None = None) -> AppConfig:
             discovery_pool_fraction=float(
                 discover_raw.get("discovery_pool_fraction", 0.45)
             ),
+            preferred_style_pool_fraction=float(
+                discover_raw.get("preferred_style_pool_fraction", 0.20)
+            ),
             min_style_match_count=int(discover_raw.get("min_style_match_count", 2)),
             genre=str(discover_raw.get("genre", "Electronic")),
             sql_batch_size=int(discover_raw.get("sql_batch_size", 500)),
@@ -252,8 +275,8 @@ def load_config(config_path: Path | None = None) -> AppConfig:
         score=ScoreConfig(
             max_per_artist=int(score_raw.get("max_per_artist", 3)),
             max_per_label=int(score_raw.get("max_per_label", 5)),
-            top_n_export=int(score_raw.get("top_n_export", 300)),
-            enrich_have_want_limit=int(score_raw.get("enrich_have_want_limit", 300)),
+            top_n_export=int(score_raw.get("top_n_export", 100)),
+            enrich_have_want_limit=int(score_raw.get("enrich_have_want_limit", 100)),
             max_have_count=int(score_raw.get("max_have_count", 600)),
             max_want_count=int(score_raw.get("max_want_count", 600)),
             exclude_owned_artists=bool(score_raw.get("exclude_owned_artists", True)),
@@ -276,6 +299,21 @@ def load_config(config_path: Path | None = None) -> AppConfig:
             download_workers=int(audio_raw.get("download_workers", 4)),
             history_exclusion_runs=int(audio_raw.get("history_exclusion_runs", 3)),
             n_clusters=int(audio_raw.get("n_clusters", 4)),
+        ),
+        preferences=PreferencesConfig(
+            preferred_styles=list(preferences_raw.get("preferred_styles") or []),
+            preferred_countries=list(preferences_raw.get("preferred_countries") or []),
+            year_from=(
+                int(preferences_raw["year_from"])
+                if preferences_raw.get("year_from") is not None
+                else None
+            ),
+            year_to=(
+                int(preferences_raw["year_to"])
+                if preferences_raw.get("year_to") is not None
+                else None
+            ),
+            boost_strength=float(preferences_raw.get("boost_strength", 1.0)),
         ),
         pipeline_default_stages=list(
             pipeline.get(

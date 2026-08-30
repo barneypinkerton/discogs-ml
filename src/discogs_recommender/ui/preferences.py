@@ -22,3 +22,20 @@ class UserPreferences:
             and self.year_from is None
             and self.year_to is None
         )
+
+    @classmethod
+    def from_config(cls, config) -> "UserPreferences":
+        """Build preferences from the ``preferences:`` block in config YAML.
+
+        This is the non-interactive counterpart to :func:`ui.wizard.run_wizard` —
+        lets a user pin explicit styles/countries/years by editing the config
+        file instead of answering prompts each run.
+        """
+        pc = config.preferences
+        return cls(
+            preferred_styles=list(pc.preferred_styles),
+            preferred_countries=list(pc.preferred_countries),
+            year_from=pc.year_from,
+            year_to=pc.year_to,
+            boost_strength=pc.boost_strength,
+        )

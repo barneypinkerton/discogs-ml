@@ -14,8 +14,10 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from discogs_recommender.config import load_config
-from discogs_recommender.pipeline import STAGES, list_stages, run_stage, run_through
+from discogs_recommender.pipeline import STAGES, list_stages, run_stage
 from discogs_recommender.ui.preferences import UserPreferences
+
+logger = logging.getLogger(__name__)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -58,9 +60,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--interactive",
         action="store_true",
         help=(
-            "Launch the preference wizard before running. "
+            "Skip the startup prompt and launch the preference wizard directly. "
             "Prompts for styles, countries, and a year range to boost in scoring."
         ),
+    )
+    parser.add_argument(
+        "--no-interactive",
+        action="store_true",
+        help="Skip the startup prompt and never launch the wizard (use config-file preferences only).",
     )
     return parser
 
@@ -74,6 +81,20 @@ def _run_wizard(config: "AppConfig") -> UserPreferences:  # type: ignore[name-de
         return run_wizard(conn, config)
     finally:
         conn.close()
+
+
+def _prompt_wants_wizard() -> bool:
+    """Ask at startup whether to launch the preference wizard.
+
+    Skipped (defaults to no) when stdin isn't a TTY, so piped/scripted/cron
+    invocations never hang waiting for input.
+    """
+    if not sys.stdin.isatty():
+        return False
+    answer = input(
+        "Set up genre/country/year preferences interactively? [y/N]: "
+    ).strip().lower()
+    return answer in ("y", "yes")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -92,14 +113,45 @@ def main(argv: list[str] | None = None) -> None:
 
     config = load_config(args.config)
 
+    wants_wizard = args.interactive or (
+        not args.no_interactive
+        and (args.through or args.stage)
+        and _prompt_wants_wizard()
+    )
+
     user_prefs: UserPreferences | None = None
-    if args.interactive:
+    if wants_wizard:
         user_prefs = _run_wizard(config)
+    elif not config.preferences.is_empty():
+        user_prefs = UserPreferences.from_config(config)
+        logger.info(
+            "Using preferences from config: %s style(s), %s country(ies), boost +%s",
+            len(user_prefs.preferred_styles),
+            len(user_prefs.preferred_countries),
+            user_prefs.boost_strength,
+        )
+
+    prefs_active = user_prefs is not None and not user_prefs.is_empty()
+    # discover/score are the only stages preferences affect; force just those
+    # so a fresh wizard/config selection always takes effect even when their
+    # cached CSVs already exist, without forcing the (slower, API-bound)
+    # build_labels/sync_profile/audio_rank stages too.
+    prefs_forced_stages = {"discover", "score"}
+    if prefs_active:
+        logger.info(
+            "Preferences active — forcing discover/score to regenerate even if cached "
+            "(use plain --force to also rebuild other stages)"
+        )
+
+    def _force_for(name: str) -> bool:
+        return args.force or (prefs_active and name in prefs_forced_stages)
 
     if args.through:
-        run_through(args.through, config, force=args.force, user_prefs=user_prefs)
+        idx = STAGES.index(args.through)
+        for name in STAGES[: idx + 1]:
+            run_stage(name, config, force=_force_for(name), user_prefs=user_prefs)
     elif args.stage:
-        run_stage(args.stage, config, force=args.force, user_prefs=user_prefs)
+        run_stage(args.stage, config, force=_force_for(args.stage), user_prefs=user_prefs)
     else:
         parser.print_help()
         sys.exit(1)

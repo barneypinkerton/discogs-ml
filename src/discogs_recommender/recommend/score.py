@@ -819,6 +819,11 @@ def score_candidates(
     finally:
         conn.close()
 
+    if "release_id" in top.columns:
+        top["discogs_url"] = top["release_id"].map(
+            lambda rid: f"https://www.discogs.com/release/{int(rid)}"
+        )
+
     export_cols = [
         c
         for c in [
@@ -841,7 +846,7 @@ def score_candidates(
             "desirability",
             "overknown_penalty",
             "score",
-            "image_url",
+            "discogs_url",
         ]
         if c in top.columns
     ]

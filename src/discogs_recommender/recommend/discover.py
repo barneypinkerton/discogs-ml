@@ -18,6 +18,7 @@ from discogs_recommender.profile.owned import (
     owned_release_ids,
 )
 from discogs_recommender.profile.sync import load_profile_releases
+from discogs_recommender.ui.preferences import UserPreferences
 
 logger = logging.getLogger(__name__)
 
@@ -350,6 +351,31 @@ _NOT_COMPILATION = (
     " WHERE LOWER(TRIM(artist_name)) = 'various')"
 )
 
+_PREFERRED_STYLE_SQL = """
+    SELECT
+        r.id      AS release_id,
+        r.title,
+        r.country,
+        r.released,
+        r.master_id,
+        0.0       AS metadata_score
+    FROM release r
+    JOIN release_genre rg ON r.id = rg.release_id
+    JOIN release_style rs ON r.id = rs.release_id
+    WHERE rg.genre = ?
+      AND rs.style IN ({style_placeholders})
+      AND r.id NOT IN (SELECT release_id FROM tmp_owned_release)
+      AND (
+          r.master_id IS NULL
+          OR r.master_id = 0
+          OR r.master_id NOT IN (SELECT master_id FROM tmp_owned_master)
+      )
+      AND {compilation_clause}
+    GROUP BY r.id
+    ORDER BY COUNT(*) DESC
+    LIMIT ?
+"""
+
 _DISCOVERY_SQL = """
     SELECT
         r.id      AS release_id,
@@ -383,21 +409,35 @@ _DISCOVERY_SQL = """
 def _query_all_electronic(
     conn: sqlite3.Connection,
     config: AppConfig,
+    preferred_styles: list[str] | None = None,
 ) -> pd.DataFrame:
-    """Build the candidate pool from three buckets:
+    """Build the candidate pool from up to four buckets:
 
-    - Affinity (45% default): releases ranked by label/artist affinity score.
-    - Discovery (45% default): releases ranked purely by style affinity, no
-      relationship to the collection required — surfaces unknown artists/labels.
-    - Compilations (10% default): VA releases ranked by affinity score.
+    - Affinity (remainder): releases ranked by label/artist affinity score.
+    - Discovery (config.discover.discovery_pool_fraction): releases ranked
+      purely by style affinity learned from the collection/wantlist, no
+      relationship to owned artists/labels required.
+    - Preferred style (config.discover.preferred_style_pool_fraction): only
+      when *preferred_styles* is given — releases matching those exact
+      styles, pulled in regardless of whether the collection has any
+      affinity for them at all. This is what lets a user surface genres
+      they don't already own, via ``preferences.preferred_styles`` in the
+      config or the ``--interactive`` wizard.
+    - Compilations (config.discover.compilation_pool_fraction): VA releases
+      ranked by affinity score.
 
-    All three are merged and deduplicated on release_id before return.
+    All buckets are merged and deduplicated on release_id before return.
     """
     dc = config.discover
     total = dc.candidate_pool_limit
     comp_limit = max(1, round(total * dc.compilation_pool_fraction))
     disc_limit = max(1, round(total * dc.discovery_pool_fraction))
-    affinity_limit = total - comp_limit - disc_limit
+    pref_limit = (
+        max(1, round(total * dc.preferred_style_pool_fraction))
+        if preferred_styles
+        else 0
+    )
+    affinity_limit = total - comp_limit - disc_limit - pref_limit
 
     affinity = pd.read_sql(
         _CANDIDATE_SQL.format(compilation_clause=_NOT_COMPILATION),
@@ -423,17 +463,35 @@ def _query_all_electronic(
     )
     discovery["bucket"] = "discovery"
 
+    frames = [affinity, comp, discovery]
+    pref_count = 0
+    if preferred_styles:
+        style_placeholders = ",".join("?" * len(preferred_styles))
+        preferred = pd.read_sql(
+            _PREFERRED_STYLE_SQL.format(
+                style_placeholders=style_placeholders,
+                compilation_clause=_NOT_COMPILATION,
+            ),
+            conn,
+            params=[dc.genre, *preferred_styles, pref_limit],
+        )
+        preferred["bucket"] = "preferred_style"
+        pref_count = len(preferred)
+        frames.append(preferred)
+
     df = (
-        pd.concat([affinity, comp, discovery], ignore_index=True)
+        pd.concat(frames, ignore_index=True)
         .drop_duplicates(subset=["release_id"])
         .reset_index(drop=True)
     )
     logger.info(
-        "Raw candidate pool: %s releases (%s affinity, %s style-discovery, %s compilation)",
+        "Raw candidate pool: %s releases (%s affinity, %s style-discovery, "
+        "%s compilation, %s preferred-style)",
         len(df),
         len(affinity),
         len(discovery),
         len(comp),
+        pref_count,
     )
     return df
 
@@ -507,8 +565,19 @@ def _enrich_candidates(
     return df.sort_values("metadata_score", ascending=False).reset_index(drop=True)
 
 
-def discover_candidates(config: AppConfig, *, force: bool = False) -> Path:
-    """Build candidate pool and write ``exports/candidates.csv``."""
+def discover_candidates(
+    config: AppConfig,
+    *,
+    force: bool = False,
+    user_prefs: UserPreferences | None = None,
+) -> Path:
+    """Build candidate pool and write ``exports/candidates.csv``.
+
+    When *user_prefs* carries ``preferred_styles``, an extra pool bucket
+    queries for those styles directly (see :func:`_query_all_electronic`),
+    so preferred genres can surface releases absent from the collection —
+    not just rerank ones already pulled in by affinity.
+    """
     out_path = config.paths.candidates_file
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -540,7 +609,8 @@ def discover_candidates(config: AppConfig, *, force: bool = False) -> Path:
         _expand_cross_affinity(conn, artist_scores, label_scores, config)
         _load_temp_tables(conn, artist_scores, label_scores, owned_release_set, owned_master_set)
         _build_style_temp_table(conn, profile, config)
-        df = _query_all_electronic(conn, config)
+        preferred_styles = user_prefs.preferred_styles if user_prefs else None
+        df = _query_all_electronic(conn, config, preferred_styles=preferred_styles)
         before_owned = len(df)
         df = filter_owned_releases(df, owned_release_set, owned_master_set, conn=conn)
         if before_owned != len(df):

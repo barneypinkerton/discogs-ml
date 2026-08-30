@@ -44,7 +44,7 @@ def run_stage(
     elif name == "sync_profile":
         sync_profile(config, force=force)
     elif name == "discover":
-        discover_candidates(config, force=force)
+        discover_candidates(config, force=force, user_prefs=user_prefs)
     elif name == "score":
         score_candidates(config, force=force, user_prefs=user_prefs)
     elif name == "audio_rank":
