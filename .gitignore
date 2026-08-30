@@ -2,6 +2,9 @@
 .env
 .venv/
 venv/
+
+# Claude Code session/worktree state
+.claude/
 __pycache__/
 *.py[cod]
 .Python
