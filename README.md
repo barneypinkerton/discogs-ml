@@ -70,15 +70,7 @@ Once the dumps are in place, the vendored [`discogs-xml2db`](https://github.com/
 
 This runs outside `main.py` — `build_labels`, `discover`, and `score` all read from the resulting `discogs.sqlite` (~60GB with indexes for the full catalog).
 
-**Rough timing** (highly dependent on connection and hardware — not precisely benchmarked, treat as order-of-magnitude):
-
-| Part | Rough time |
-|------|------------|
-| Downloading the ~11.5GB of dumps | ~15 min – 1 hr, depending on connection speed |
-| XML → CSV (`run.py`, full catalog) | Multiple hours on a modern laptop |
-| CSV → SQLite (schema + bulk load + indexes) | Another hour or more |
-
-Budget an afternoon (or plan to let it run unattended/overnight) for a first-time build of the full catalog. You only redo this when you want to refresh to a newer monthly dump.
+**Rough timing** (order-of-magnitude, not precisely benchmarked — varies with connection and hardware): downloading the dumps ~15 min–1 hr, XML→CSV multiple hours, CSV→SQLite another hour+. Budget an afternoon or let it run overnight — you only redo this when refreshing to a newer monthly dump.
 
 ### Step 1: Build your taste profile
 
@@ -107,15 +99,15 @@ It scans `.mp3/.wav/.flac/.aiff/.m4a` files, runs EffNet on each track (mean-poo
 
 | Stage | Output | Description | Rough time |
 |-------|--------|-------------|------------|
-| `build_labels` | `catalog/label_family.json` | Builds label family graph from Discogs XML | Instant on cache hit; first-time parse not benchmarked here, but expect one of the slower one-time steps — it produces a ~180MB + ~18GB pair of JSON files from the labels dump |
-| `sync_profile` | `profile/releases.json` | Fetches your collection + wantlist via Discogs API | Rate-limited by `discogs.requests_per_min` (default 30); typically a few minutes for a collection+wantlist in the low thousands |
-| `discover` | `exports/candidates.csv` | SQL candidate pool: artist/label affinity + style discovery (50k rows) | **Measured ~4 min** against a full ~60GB catalog DB |
-| `score` | `exports/recommendations.csv` | Filters, ranks and enriches top 100 (`score.top_n_export`); applies have/want caps | **Measured ~9.5 min** — dominated by the have/want API enrichment at 30 req/min; scales roughly linearly with `score.top_n_export` |
-| `audio_rank` | `exports/top10/top10_vN.csv` | Downloads audio, computes EffNet embeddings, returns top 20 (`audio.top_n_final`) as a new versioned file each run | Not benchmarked here; driven by YouTube downloads (up to `max_videos_per_release × top_n_final` videos, throttled by `download_workers`) — rough estimate 10–30+ min depending on network and video availability |
+| `build_labels` | `catalog/label_family.json` | Builds label family graph from Discogs XML | Instant on cache hit; first-time parse produces ~180MB+~18GB of JSON, likely the slowest one-time step |
+| `sync_profile` | `profile/releases.json` | Fetches your collection + wantlist via Discogs API | Rate-limited (30 req/min default); a few minutes for a low-thousands collection+wantlist |
+| `discover` | `exports/candidates.csv` | SQL candidate pool: artist/label affinity + style discovery (50k rows) | **Measured ~4 min** on a ~60GB catalog |
+| `score` | `exports/recommendations.csv` | Filters, ranks and enriches top 100 (`score.top_n_export`); applies have/want caps | **Measured ~9.5 min** — dominated by have/want API enrichment at 30 req/min |
+| `audio_rank` | `exports/top10/top10_vN.csv` | Downloads audio, computes EffNet embeddings, returns top 20 (`audio.top_n_final`) as a new versioned file each run | Not benchmarked; ~10–30+ min depending on network (up to `max_videos_per_release × top_n_final` downloads) |
 
-Timings marked "measured" were timed end-to-end on this project's actual ~60GB catalog and a real Discogs collection; everything else is an order-of-magnitude estimate — actual numbers will vary with your hardware, connection, and collection/wantlist size.
+"Measured" = timed end-to-end on this project's real ~60GB catalog and collection; everything else is order-of-magnitude and will vary with your hardware/connection/collection size.
 
-**Metadata scoring** (`score`) ranks candidates using artist/label affinity scores built from your collection and wantlist, then applies style, country, and year affinities. Hard caps on `have_count` and `want_count` (≤600 each by default, and — like everything below — toggleable via `score.max_have_count`/`score.max_want_count` in the config) keep results underground. Owned artists and label families are deduplicated so no single artist or label dominates.
+**Metadata scoring** (`score`) ranks candidates using artist/label affinity scores built from your collection and wantlist, then applies style, country, and year affinities. Hard caps on `have_count` and `want_count` (≤600 each by default — toggleable, see Configuration below) keep results underground. Owned artists and label families are deduplicated so no single artist or label dominates.
 
 **Audio ranking** (`audio_rank`) fetches every YouTube video linked on each Discogs release page (up to 6 per release), downloads the full audio in parallel, runs Essentia EffNet to produce a 1280-d embedding per track, mean-pools across all tracks on the release, then ranks by cosine similarity to the weighted centroid of your collection embeddings.
 
@@ -145,15 +137,9 @@ Any command that runs a stage (`--through` or a bare stage name) asks first:
 Set up genre/country/year preferences interactively? [y/N]:
 ```
 
-`y` launches the wizard (styles, countries, year range, boost strength); `n`/Enter skips straight through using pure collection/wantlist-derived affinities, no manual genre selection involved. Two flags bypass the question for scripting: `--interactive` (skip straight to the wizard) and `--no-interactive` (skip straight past it, collection-only) — and it's auto-skipped whenever stdin isn't a TTY (cron, CI, piped input), so scripted runs never hang.
+`y` launches a wizard to pick styles/countries/years to focus on beyond what's already in your collection — learned collection/wantlist affinities always apply regardless. `n`/Enter skips straight through using pure collection-derived affinities. Two flags bypass the question for scripting: `--interactive` (skip straight to the wizard) and `--no-interactive` (skip straight past it, collection-only) — and it's auto-skipped whenever stdin isn't a TTY (cron, CI, piped input), so scripted runs never hang.
 
-Use `--force` on any stage to rebuild cached outputs even if their files already exist (e.g. after updating your collection: `sync_profile --force`). Whenever the wizard sets preferences, `discover`/`score` are forced to regenerate automatically — otherwise a fresh style/country pick would silently have no effect on cached output.
-
-#### Focusing on specific genres
-
-Learned affinities from your collection/wantlist always apply, but the `--interactive` wizard lets you point the model at styles you don't already own — pick styles/countries/years from a menu at the start of a run instead of relying purely on what's in your collection.
-
-Doing so does two things: `discover` pulls in releases matching those styles even if they're absent from your collection (a dedicated pool bucket, sized by `discover.preferred_style_pool_fraction`), and `score` gives matching candidates an extra ranking boost. Since `discover`/`score` cache their output and preferences are only chosen interactively (not saved anywhere), you'll need to go through the wizard again on any run where you want that focus applied.
+Wizard picks do two things: `discover` pulls in releases matching those styles even if absent from your collection (a dedicated pool bucket, sized by `discover.preferred_style_pool_fraction`), and `score` gives matching candidates an extra ranking boost. Since preferences are only chosen interactively (nothing is saved), and `discover`/`score` cache their output, both are auto-forced to regenerate whenever the wizard sets preferences — otherwise a fresh pick would silently have no effect on cached output. Use plain `--force` to rebuild any stage's cache regardless (e.g. after updating your collection: `sync_profile --force`).
 
 #### Output: `top10/top10_vN.csv`
 
@@ -174,72 +160,18 @@ Doing so does two things: `discover` pulls in releases matching those styles eve
 
 #### Configuration
 
-Every tunable lives in `config/default.yaml` — override via environment variable or a custom YAML passed with `--config`. Nothing below is fixed behavior; it's all a toggle. `paths:` and `pipeline:` just say where files live and which stages `--through` covers by default, so they're skipped here — everything that actually changes what gets recommended or how long a run takes is below.
-
-**Discogs API** (`discogs:`)
+Every tunable lives in `config/default.yaml` — override via environment variable or a custom YAML passed with `--config`. The ones people actually reach for:
 
 | Setting | Default | Effect |
 |---------|---------|--------|
-| `requests_per_min` | 30 | Sleep interval between every Discogs API call (`sync_profile`, `score`'s have/want enrichment). Higher = faster but risks 429 rate-limit responses; lower = slower, safer. |
-| `per_page` | 50 | Items per paginated API page when fetching your collection/wantlist. Higher = fewer requests per sync; lower = more, smaller requests. |
-| `timeout_s` | 40 | Per-request HTTP timeout. Higher = more tolerant of slow responses (but hangs longer on dead connections); lower = fails faster on a slow call. |
-| `max_retries` | 7 | Retry attempts (with exponential backoff) before giving up on a single call. Higher = more resilient to transient errors, slower to fail; lower = fails faster. |
+| `score.max_have_count` / `max_want_count` | 600 / 600 | Hard caps — releases above these are excluded outright. Raise to allow more mainstream releases through; lower to push further underground. |
+| `score.top_n_export` | 100 | Rows in `recommendations.csv`; also how many get have/want-enriched via the Discogs API. Main lever for how long `score` takes. |
+| `discover.candidate_pool_limit` | 50000 | Total candidate pool size. Higher = broader pool, slower `discover`. |
+| `discover.genre` | Electronic | Hard filter on every candidate query — the entire catalog scope. |
+| `audio.audio_weight` | 0.6 | Blend between audio similarity and metadata score. Higher = audio timbre matters more. |
+| `audio.top_n_final` | 20 | Rows in the final `top10_vN.csv`. |
 
-**Collection/wantlist weighting** (`profile:`)
-
-| Setting | Default | Effect |
-|---------|---------|--------|
-| `collection_weight` | 1.0 | Per-release weight added to artist/label/style/country/year affinity for releases you **own**. Higher = your existing collection dominates the affinity signal more. |
-| `wantlist_weight` | 1.5 | Same, for releases on your **wantlist**. Set above `collection_weight` by default so "things I want but don't own yet" drive discovery harder than what you already have. |
-
-**Candidate discovery** (`discover:`)
-
-| Setting | Default | Effect |
-|---------|---------|--------|
-| `family_decay` | 0.85 | Multiplier applied when spreading a label's affinity score to its parent/sublabels. Lower = less cross-label spillover, stays tighter to the labels you actually interact with. |
-| `sibling_decay_factor` | 0.7 | Extra multiplier (on top of `family_decay`) for sibling labels with no score of their own yet. Lower = siblings barely surface. |
-| `artist_to_label_decay` | 0.7 | Flat affinity score given to a label discovered because your top artists release on it. Higher = those labels rank closer to ones you directly own/want. |
-| `label_to_artist_decay` | 0.5 | Flat affinity score given to an artist discovered because they're on your top labels' rosters. Higher = more of those artists' work surfaces prominently. |
-| `top_artists_for_expansion` / `top_labels_for_expansion` | 10000 / 1500 | Caps how many of your top-scoring artists/labels seed the cross-expansion query above. Lower = faster query but fewer discovered labels/artists (in practice, far above what a typical collection needs, so effectively unbounded). |
-| `candidate_pool_limit` | 50000 | Total candidate rows pulled before filtering/scoring. Higher = broader pool and better odds of surfacing something great, but a slower `discover` stage and more work for `score` to filter through. |
-| `compilation_pool_fraction` / `discovery_pool_fraction` / `preferred_style_pool_fraction` | 0.10 / 0.25 / 0.20 | Share of `candidate_pool_limit` reserved for VA compilations / pure style-affinity discovery (no collection link required) / wizard-picked preferred styles, respectively. Raising any one of these shrinks what's left for the plain affinity bucket (the remainder after all three are subtracted). |
-| `min_style_match_count` | 3 | Minimum number of distinct matching styles a release needs to qualify for the discovery bucket. Higher = stricter, fewer but more relevant discovery candidates. |
-| `genre` | Electronic | Hard filter applied to every candidate query — this is the entire catalog scope. Changing it changes what universe of releases the whole pipeline draws from. |
-| `sql_batch_size` | 500 | Batch size for chunked SQL lookups (styles/artists/labels enrichment). Tuning changes query count/speed only — never changes results. |
-
-**Scoring** (`score:`)
-
-| Setting | Default | Effect |
-|---------|---------|--------|
-| `max_per_artist` / `max_per_label` | 2 / 3 | Cap on slots per canonical artist/label (alias- and parent-aware) in the final export. Lower = more diversity, fewer repeats from the same artist or label. |
-| `top_n_export` | 100 | Max rows written to `recommendations.csv`. Also caps how many rows get have/want-enriched (see `enrich_have_want_limit`) — this is the main lever for how long `score` takes. |
-| `enrich_have_want_limit` | 100 | Max rows fetched from the Discogs API for live have/want counts. Rows beyond this get left as unknown (`NaN`) rather than excluded outright. Raising it (or `top_n_export`) directly increases `score`'s runtime — see the timing table above. |
-| `desirability_weight` | 0.25 | Weight on a `log1p(want / (have+1))` term. Higher = favor releases that are rare but in-demand (high want, low have) more strongly. |
-| `overknown_penalty_weight` | 0.6 | Weight subtracted for releases whose have-count exceeds `overknown_threshold`. Higher = penalize widely-owned/mainstream releases more. |
-| `overknown_threshold` | 500 | Have-count above which the overknown penalty starts applying at all. |
-| `max_have_count` / `max_want_count` | 600 / 600 | **The hard caps mentioned above** — releases with more haves/wants than this are excluded outright, post-scoring. Raise these to let more mainstream/popular releases through; lower them to push results further underground. |
-| `exclude_owned_artists` | true | If true, drops any candidate whose artist or label already appears in your profile. `true` = stricter novelty (fewer picks from artists you already know); `false` = allows more "new record from an artist you own" recommendations. |
-| `metadata_score_weight` | 0.4 | Weight on the normalized artist/label affinity score in the final blended score. |
-| `style_affinity_weight` / `country_affinity_weight` / `year_affinity_weight` | 3.0 / 1.5 / 1.5 | Weight multipliers on the IDF-weighted style/country/year affinity boosts. Higher = final ranking leans harder on matching your profile's styles/countries/era, respectively. |
-
-**Audio ranking** (`audio:`)
-
-| Setting | Default | Effect |
-|---------|---------|--------|
-| `top_n_final` | 20 | Rows in the final `top10_vN.csv` (roughly split 50/50 between the affinity and discovery buckets). |
-| `audio_weight` | 0.6 | Blend weight between normalized audio similarity and normalized metadata score in `audio_blend_score`. Higher = audio timbre matters more than metadata affinity in the final ranking. |
-| `cache_audio` | true | If true, reuses already-downloaded `.wav` files and the YouTube URL cache instead of re-fetching. Turn off to force fresh downloads. |
-| `download_timeout_s` | 120 | Per-track `yt-dlp` download timeout. Lower = more tracks get skipped when downloads are slow. |
-| `max_videos_per_release` | 6 | Cap on YouTube videos fetched per release for embedding. Higher = better audio signal per release but slower/more downloads. |
-| `download_workers` | 4 | Parallel download threads. Higher = faster downloads, but more concurrent load (this isn't Discogs-API-limited — it's `yt-dlp`/network only). |
-| `history_exclusion_runs` | 0 | Number of previous `top10_v*.csv` runs whose releases get excluded from re-recommendation. `0` = no exclusion; raising it avoids repeats across more past runs, but can starve the pool if set too high relative to `candidate_pool_limit`. |
-| `n_clusters` | 4 | K-means cluster count for your collection's audio profile. `1` = a single mean centroid (candidates ranked by similarity to one "average you"); higher = your collection is modeled as multiple taste clusters, more forgiving of stylistic diversity within your own taste. |
-
-**Label graph** (`label_graph:`)
-
-| Setting | Default | Effect |
-|---------|---------|--------|
-| `parse_progress_every` | 500000 | How often (in rows) `build_labels`' first-time XML parse logs progress. Purely cosmetic — no effect on output or speed. |
+Full reference for every other setting (decay rates, pool-bucket fractions, scoring weights, rate limits, etc.), with what raising or lowering each one does: **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
 
 ---
 
