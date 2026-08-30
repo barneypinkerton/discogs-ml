@@ -15,6 +15,15 @@ from discogs_recommender.config import DiscogsApiConfig
 logger = logging.getLogger(__name__)
 
 
+class DiscogsResourceError(RuntimeError):
+    """A single Discogs resource is permanently broken (e.g. HTTP 500).
+
+    Retrying will not help. Callers that fetch one item at a time should catch
+    this and skip the item; :meth:`DiscogsClient.paginate` catches it itself
+    and stops pagination rather than losing everything fetched so far.
+    """
+
+
 class DiscogsClient:
     def __init__(self, config: DiscogsApiConfig) -> None:
         if not config.user_token or not config.username:
@@ -53,7 +62,7 @@ class DiscogsClient:
                 )
                 if response.status_code == 500:
                     # 500 = broken resource on Discogs' side — retrying won't help
-                    raise RuntimeError(f"HTTP 500 for {what} — skipping")
+                    raise DiscogsResourceError(f"HTTP 500 for {what} — skipping")
                 if response.status_code in (429, 502, 503, 504):
                     sleep_for = self._backoff(attempt)
                     logger.warning(
@@ -91,7 +100,13 @@ class DiscogsClient:
         page = 1
         rows: list[dict] = []
         while True:
-            data = self.get(url, {"page": page, "per_page": per_page}, what=what)
+            try:
+                data = self.get(url, {"page": page, "per_page": per_page}, what=what)
+            except DiscogsResourceError as exc:
+                logger.warning(
+                    "Stopping pagination for %s at page %s: %s", what, page, exc
+                )
+                break
             rows.extend(data.get(result_key, []))
             pagination = data.get("pagination") or {}
             if page >= pagination.get("pages", 1):

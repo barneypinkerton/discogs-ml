@@ -119,6 +119,13 @@ def audio_rank(
 
     embeddings = {rid: emb_cache[rid] for rid in release_ids if rid in emb_cache}
 
+    if not embeddings:
+        logger.warning(
+            "No embeddings available for any candidate; falling back to metadata score for top-%s",
+            ac.top_n_final,
+        )
+        return df.head(ac.top_n_final).copy()
+
     active_profile = profile_path or config.paths.collection_embeddings
     if profile_path:
         logger.info("Using custom vibe profile: %s", profile_path)
