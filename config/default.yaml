@@ -45,21 +45,10 @@ discover:
   candidate_pool_limit: 50000
   compilation_pool_fraction: 0.10
   discovery_pool_fraction: 0.25
-  preferred_style_pool_fraction: 0.20  # share of pool reserved for preferences.preferred_styles, pulled in regardless of collection
+  preferred_style_pool_fraction: 0.20  # share of pool reserved for wizard-picked preferred styles, pulled in regardless of collection
   min_style_match_count: 3
   genre: Electronic
   sql_batch_size: 500
-
-# Explicit genre/style focus, applied without needing the --interactive wizard.
-# preferred_styles pulls in releases in those styles even if they're absent from
-# your collection/wantlist (discover stage), and boosts their ranking (score stage).
-# Leave lists empty to rely purely on affinities learned from your collection.
-preferences:
-  preferred_styles: []        # e.g. ["Dub Techno", "Ambient", "IDM"]
-  preferred_countries: []     # e.g. ["Germany", "Japan"]
-  year_from:                  # e.g. 1990
-  year_to:                    # e.g. 2005
-  boost_strength: 1.0         # 0.5 subtle, 1.0 moderate, 2.0 strong
 
 score:
   max_per_artist: 2

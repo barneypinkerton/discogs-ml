@@ -77,23 +77,6 @@ class DiscoverConfig:
 
 
 @dataclass
-class PreferencesConfig:
-    preferred_styles: list[str] = field(default_factory=list)
-    preferred_countries: list[str] = field(default_factory=list)
-    year_from: int | None = None
-    year_to: int | None = None
-    boost_strength: float = 1.0
-
-    def is_empty(self) -> bool:
-        return (
-            not self.preferred_styles
-            and not self.preferred_countries
-            and self.year_from is None
-            and self.year_to is None
-        )
-
-
-@dataclass
 class AudioConfig:
     top_n_final: int = 20
     audio_weight: float = 0.6
@@ -131,7 +114,6 @@ class AppConfig:
     discover: DiscoverConfig
     score: ScoreConfig
     audio: AudioConfig
-    preferences: PreferencesConfig = field(default_factory=PreferencesConfig)
     pipeline_default_stages: list[str] = field(default_factory=list)
     label_graph_parse_progress_every: int = 500_000
     repo_root: Path = field(default_factory=lambda: _REPO_ROOT)
@@ -218,7 +200,6 @@ def load_config(config_path: Path | None = None) -> AppConfig:
     discover_raw = raw.get("discover", {})
     score_raw = raw.get("score", {})
     audio_raw = raw.get("audio", {})
-    preferences_raw = raw.get("preferences", {}) or {}
     pipeline = raw.get("pipeline", {})
     label_graph = raw.get("label_graph", {})
 
@@ -299,21 +280,6 @@ def load_config(config_path: Path | None = None) -> AppConfig:
             download_workers=int(audio_raw.get("download_workers", 4)),
             history_exclusion_runs=int(audio_raw.get("history_exclusion_runs", 3)),
             n_clusters=int(audio_raw.get("n_clusters", 4)),
-        ),
-        preferences=PreferencesConfig(
-            preferred_styles=list(preferences_raw.get("preferred_styles") or []),
-            preferred_countries=list(preferences_raw.get("preferred_countries") or []),
-            year_from=(
-                int(preferences_raw["year_from"])
-                if preferences_raw.get("year_from") is not None
-                else None
-            ),
-            year_to=(
-                int(preferences_raw["year_to"])
-                if preferences_raw.get("year_to") is not None
-                else None
-            ),
-            boost_strength=float(preferences_raw.get("boost_strength", 1.0)),
         ),
         pipeline_default_stages=list(
             pipeline.get(

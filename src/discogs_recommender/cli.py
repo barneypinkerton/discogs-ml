@@ -67,7 +67,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-interactive",
         action="store_true",
-        help="Skip the startup prompt and never launch the wizard (use config-file preferences only).",
+        help="Skip the startup prompt and never launch the wizard (use pure collection-derived affinities).",
     )
     return parser
 
@@ -119,22 +119,12 @@ def main(argv: list[str] | None = None) -> None:
         and _prompt_wants_wizard()
     )
 
-    user_prefs: UserPreferences | None = None
-    if wants_wizard:
-        user_prefs = _run_wizard(config)
-    elif not config.preferences.is_empty():
-        user_prefs = UserPreferences.from_config(config)
-        logger.info(
-            "Using preferences from config: %s style(s), %s country(ies), boost +%s",
-            len(user_prefs.preferred_styles),
-            len(user_prefs.preferred_countries),
-            user_prefs.boost_strength,
-        )
+    user_prefs: UserPreferences | None = _run_wizard(config) if wants_wizard else None
 
     prefs_active = user_prefs is not None and not user_prefs.is_empty()
     # discover/score are the only stages preferences affect; force just those
-    # so a fresh wizard/config selection always takes effect even when their
-    # cached CSVs already exist, without forcing the (slower, API-bound)
+    # so a fresh wizard selection always takes effect even when their cached
+    # CSVs already exist, without forcing the (slower, API-bound)
     # build_labels/sync_profile/audio_rank stages too.
     prefs_forced_stages = {"discover", "score"}
     if prefs_active:
