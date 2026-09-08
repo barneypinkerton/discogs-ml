@@ -50,23 +50,8 @@ def _minimal_config(tmp_path: Path) -> AppConfig:
     )
 
 
-def test_audio_rank_falls_back_to_metadata_when_no_embeddings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """If every candidate fails to embed, audio_rank must fall back to the
-
-    metadata-ranked head of the input rather than crashing on an empty dict.
-    """
-    config = _minimal_config(tmp_path)
-    df = pd.DataFrame(
-        {
-            "release_id": [1, 2, 3],
-            "title": ["A", "B", "C"],
-            "score": [3.0, 2.0, 1.0],
-        }
-    )
-
-    # Audio was "downloaded" for release 1, but embedding it failed entirely.
+def _stub_no_embeddings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Audio was 'downloaded' for release 1, but embedding it failed entirely."""
     monkeypatch.setattr(
         rank_module,
         "fetch_and_download",
@@ -76,7 +61,92 @@ def test_audio_rank_falls_back_to_metadata_when_no_embeddings(
     monkeypatch.setattr(rank_module, "compute_candidate_embeddings", lambda to_embed, model: {})
     monkeypatch.setattr(rank_module, "save_embedding_cache", lambda path, cache: None)
 
+
+def _stub_have_want(monkeypatch: pytest.MonkeyPatch, counts: dict[int, tuple]) -> None:
+    """Stub the Discogs lookup so the caps are exercised without network I/O."""
+    monkeypatch.setattr(
+        rank_module,
+        "_release_have_want",
+        lambda client, rid, master_id: counts.get(int(rid), (None, None, "")),
+    )
+
+
+def test_audio_rank_falls_back_to_pool_order_when_no_embeddings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If every candidate fails to embed, audio_rank must fall back to the
+    head of the input rather than crashing on an empty dict.
+    """
+    config = _minimal_config(tmp_path)
+    df = pd.DataFrame(
+        {
+            "release_id": [1, 2, 3],
+            "title": ["A", "B", "C"],
+            "affinity_score": [3.0, 2.0, 1.0],
+        }
+    )
+
+    _stub_no_embeddings(tmp_path, monkeypatch)
+    # Counts unknown for every release: unknown must never exclude a row.
+    _stub_have_want(monkeypatch, {})
+
     out = rank_module.audio_rank(df, config)
 
     assert list(out["release_id"]) == [1, 2]
     assert "audio_sim" not in out.columns
+
+
+def test_have_want_caps_skip_over_exposed_releases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Releases above the have/want caps are skipped, and the walk continues
+    further down the pool until top_n_final rows pass.
+    """
+    config = _minimal_config(tmp_path)
+    config.audio.max_have_count = 600
+    config.audio.max_want_count = 600
+    df = pd.DataFrame(
+        {
+            "release_id": [1, 2, 3, 4],
+            "title": ["A", "B", "C", "D"],
+            "affinity_score": [4.0, 3.0, 2.0, 1.0],
+        }
+    )
+
+    _stub_no_embeddings(tmp_path, monkeypatch)
+    _stub_have_want(
+        monkeypatch,
+        {
+            1: (5000, 100, ""),   # too many haves -> skipped
+            2: (100, 9000, ""),   # too many wants -> skipped
+            3: (50, 40, ""),      # passes
+            4: (10, 5, ""),       # passes
+        },
+    )
+
+    out = rank_module.audio_rank(df, config)
+
+    assert list(out["release_id"]) == [3, 4]
+    assert list(out["have_count"]) == [50, 10]
+    assert list(out["want_count"]) == [40, 5]
+
+
+def test_have_want_caps_skipped_without_api_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No Discogs token: degrade to the top-N by rank instead of crashing."""
+    config = _minimal_config(tmp_path)
+    config.discogs.user_token = ""
+    df = pd.DataFrame(
+        {
+            "release_id": [1, 2, 3],
+            "title": ["A", "B", "C"],
+            "affinity_score": [3.0, 2.0, 1.0],
+        }
+    )
+
+    _stub_no_embeddings(tmp_path, monkeypatch)
+
+    out = rank_module.audio_rank(df, config)
+
+    assert list(out["release_id"]) == [1, 2]

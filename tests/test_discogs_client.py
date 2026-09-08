@@ -49,6 +49,7 @@ def test_paginate_stops_without_crashing_on_http_500(monkeypatch: pytest.MonkeyP
 
     assert rows == [{"id": 1}]
     assert calls["n"] == 2
+    assert client.last_paginate_truncated is True
 
 
 def test_get_retries_then_succeeds_on_transient_error(monkeypatch: pytest.MonkeyPatch) -> None:

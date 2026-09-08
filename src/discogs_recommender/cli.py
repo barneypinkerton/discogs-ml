@@ -56,7 +56,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Path to YAML config (default: config/default.yaml)",
     )
-    parser.add_argument(
+    interactive_group = parser.add_mutually_exclusive_group()
+    interactive_group.add_argument(
         "--interactive",
         action="store_true",
         help=(
@@ -64,7 +65,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "Prompts for styles, countries, and a year range to boost in scoring."
         ),
     )
-    parser.add_argument(
+    interactive_group.add_argument(
         "--no-interactive",
         action="store_true",
         help="Skip the startup prompt and never launch the wizard (use pure collection-derived affinities).",
@@ -72,28 +73,36 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _run_wizard(config: "AppConfig") -> UserPreferences:  # type: ignore[name-defined]
+def _run_wizard(
+    config: "AppConfig", *, ask_prefs: bool, ask_vibe: bool  # type: ignore[name-defined]
+) -> UserPreferences:
     """Connect to the DB, run the interactive wizard, close the connection."""
     from discogs_recommender.ui.wizard import run_wizard
 
     conn = sqlite3.connect(config.paths.db_path)
     try:
-        return run_wizard(conn, config)
+        return run_wizard(conn, config, ask_prefs=ask_prefs, ask_vibe=ask_vibe)
     finally:
         conn.close()
 
 
-def _prompt_wants_wizard() -> bool:
-    """Ask at startup whether to launch the preference wizard.
+def _prompt_wants_wizard(*, ask_prefs: bool, ask_vibe: bool) -> bool:
+    """Ask at startup whether to launch the wizard, worded for what's actually relevant.
 
     Skipped (defaults to no) when stdin isn't a TTY, so piped/scripted/cron
     invocations never hang waiting for input.
     """
     if not sys.stdin.isatty():
         return False
-    answer = input(
-        "Set up genre/country/year preferences interactively? [y/N]: "
-    ).strip().lower()
+    if ask_prefs and ask_vibe:
+        prompt = "Set up genre/country/year preferences and/or an audio vibe profile interactively? [y/N]: "
+    elif ask_prefs:
+        prompt = "Set up genre/country/year preferences interactively? [y/N]: "
+    elif ask_vibe:
+        prompt = "Set up an audio vibe profile interactively? [y/N]: "
+    else:
+        return False
+    answer = input(prompt).strip().lower()
     return answer in ("y", "yes")
 
 
@@ -111,15 +120,43 @@ def main(argv: list[str] | None = None) -> None:
             print(f"{i}. {name}")
         return
 
+    if args.through:
+        if args.through not in STAGES:
+            parser.error(
+                f"argument --through: invalid choice: {args.through!r} "
+                f"(choose from {', '.join(STAGES)})"
+            )
+        idx = STAGES.index(args.through)
+        stages_to_run = STAGES[: idx + 1]
+    elif args.stage:
+        stages_to_run = [args.stage]
+    else:
+        parser.print_help()
+        sys.exit(1)
+
     config = load_config(args.config)
 
-    wants_wizard = args.interactive or (
-        not args.no_interactive
-        and (args.through or args.stage)
-        and _prompt_wants_wizard()
-    )
+    # Only ask what's actually relevant to the stage(s) about to run: styles/
+    # countries/years only affect discover/score, the vibe-profile question
+    # only affects audio_rank.
+    ask_prefs = any(name in ("discover", "score") for name in stages_to_run)
+    ask_vibe = "audio_rank" in stages_to_run
 
-    user_prefs: UserPreferences | None = _run_wizard(config) if wants_wizard else None
+    if args.interactive and not (ask_prefs or ask_vibe):
+        logger.info(
+            "--interactive has nothing to ask for stage(s) %s; skipping wizard",
+            ", ".join(stages_to_run),
+        )
+        wants_wizard = False
+    else:
+        wants_wizard = args.interactive or (
+            not args.no_interactive
+            and _prompt_wants_wizard(ask_prefs=ask_prefs, ask_vibe=ask_vibe)
+        )
+
+    user_prefs: UserPreferences | None = (
+        _run_wizard(config, ask_prefs=ask_prefs, ask_vibe=ask_vibe) if wants_wizard else None
+    )
 
     prefs_active = user_prefs is not None and not user_prefs.is_empty()
     # discover/score are the only stages preferences affect; force just those
@@ -136,15 +173,8 @@ def main(argv: list[str] | None = None) -> None:
     def _force_for(name: str) -> bool:
         return args.force or (prefs_active and name in prefs_forced_stages)
 
-    if args.through:
-        idx = STAGES.index(args.through)
-        for name in STAGES[: idx + 1]:
-            run_stage(name, config, force=_force_for(name), user_prefs=user_prefs)
-    elif args.stage:
-        run_stage(args.stage, config, force=_force_for(args.stage), user_prefs=user_prefs)
-    else:
-        parser.print_help()
-        sys.exit(1)
+    for name in stages_to_run:
+        run_stage(name, config, force=_force_for(name), user_prefs=user_prefs)
 
 
 if __name__ == "__main__":

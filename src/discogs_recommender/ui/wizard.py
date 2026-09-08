@@ -38,60 +38,73 @@ _BOOST_CHOICES = [
 ]
 
 
-def run_wizard(conn: sqlite3.Connection, config=None) -> UserPreferences:
-    """Prompt the user for explicit style/country/year preferences.
+def run_wizard(
+    conn: sqlite3.Connection,
+    config=None,
+    *,
+    ask_prefs: bool = True,
+    ask_vibe: bool = True,
+) -> UserPreferences:
+    """Prompt for explicit preferences relevant to the stage(s) about to run.
+
+    *ask_prefs* gates the style/country/year/boost questions — these only
+    affect `discover`/`score`, so skip them when running `audio_rank` alone.
+    *ask_vibe* gates the vibe-profile question — only relevant to
+    `audio_rank`, so skip it when running `discover`/`score` alone. If
+    *config* is None, the vibe-profile question is skipped regardless.
 
     Choices are derived from the actual DB so only real options are shown.
-    Returns a :class:`UserPreferences` that :func:`compute_final_score` will
-    apply on top of the learned profile affinities.
-
-    If *config* is provided, also offers to build a custom vibe-profile NPZ
-    from a folder of favourite songs for use in audio ranking.
+    Returns a :class:`UserPreferences` that downstream stages apply on top
+    of the learned profile affinities.
     """
-    print("\n=== Recommendation Preferences ===")
-    print("Learned affinities from your collection/wantlist are always applied.")
-    print("Use this wizard to add an extra boost to specific styles, countries, or eras.\n")
-
-    styles = [row[0] for row in conn.execute(_TOP_STYLES_SQL).fetchall()]
-    selected_styles: list[str] = questionary.checkbox(
-        "Boost specific styles? (space to select, enter to skip all)",
-        choices=styles,
-    ).ask() or []
-
-    countries = [row[0] for row in conn.execute(_TOP_COUNTRIES_SQL).fetchall()]
-    selected_countries: list[str] = questionary.checkbox(
-        "Preferred release countries? (space to select, enter to skip all)",
-        choices=countries,
-    ).ask() or []
-
+    selected_styles: list[str] = []
+    selected_countries: list[str] = []
     year_from: int | None = None
     year_to: int | None = None
-    year_input: str = (
-        questionary.text(
-            "Preferred year range? (e.g. 1993-2005, leave blank to skip)",
-            default="",
-        ).ask()
-        or ""
-    ).strip()
-    if "-" in year_input:
-        parts = year_input.split("-", 1)
-        try:
-            year_from = int(parts[0].strip())
-            year_to = int(parts[1].strip())
-        except ValueError:
-            print("  Could not parse year range — skipping.")
-
     boost_strength: float = 1.0
-    if selected_styles or selected_countries or year_from is not None:
-        result = questionary.select(
-            "How strongly should explicit preferences override learned affinities?",
-            choices=_BOOST_CHOICES,
-        ).ask()
-        if result is not None:
-            boost_strength = result
+
+    if ask_prefs:
+        print("\n=== Recommendation Preferences ===")
+        print("Learned affinities from your collection/wantlist are always applied.")
+        print("Use this wizard to add an extra boost to specific styles, countries, or eras.\n")
+
+        styles = [row[0] for row in conn.execute(_TOP_STYLES_SQL).fetchall()]
+        selected_styles = questionary.checkbox(
+            "Boost specific styles? (space to select, enter to skip all)",
+            choices=styles,
+        ).ask() or []
+
+        countries = [row[0] for row in conn.execute(_TOP_COUNTRIES_SQL).fetchall()]
+        selected_countries = questionary.checkbox(
+            "Preferred release countries? (space to select, enter to skip all)",
+            choices=countries,
+        ).ask() or []
+
+        year_input: str = (
+            questionary.text(
+                "Preferred year range? (e.g. 1993-2005, leave blank to skip)",
+                default="",
+            ).ask()
+            or ""
+        ).strip()
+        if "-" in year_input:
+            parts = year_input.split("-", 1)
+            try:
+                year_from = int(parts[0].strip())
+                year_to = int(parts[1].strip())
+            except ValueError:
+                print("  Could not parse year range — skipping.")
+
+        if selected_styles or selected_countries or year_from is not None:
+            result = questionary.select(
+                "How strongly should explicit preferences override learned affinities?",
+                choices=_BOOST_CHOICES,
+            ).ask()
+            if result is not None:
+                boost_strength = result
 
     vibe_profile_path: Path | None = None
-    if config is not None:
+    if ask_vibe and config is not None:
         vibe_profile_path = _ask_vibe_profile(config)
 
     prefs = UserPreferences(
@@ -103,17 +116,18 @@ def run_wizard(conn: sqlite3.Connection, config=None) -> UserPreferences:
         vibe_profile_path=vibe_profile_path,
     )
 
-    if prefs.is_empty():
-        print("\nNo explicit preferences set — using learned affinities only.\n")
-    else:
-        parts = []
-        if selected_styles:
-            parts.append(f"{len(selected_styles)} style(s): {', '.join(selected_styles[:3])}{'…' if len(selected_styles) > 3 else ''}")
-        if selected_countries:
-            parts.append(f"{len(selected_countries)} country(ies): {', '.join(selected_countries[:3])}{'…' if len(selected_countries) > 3 else ''}")
-        if year_from and year_to:
-            parts.append(f"years {year_from}–{year_to}")
-        print(f"\nPreferences: {' | '.join(parts)} | boost +{boost_strength}\n")
+    if ask_prefs:
+        if prefs.is_empty():
+            print("\nNo explicit preferences set — using learned affinities only.\n")
+        else:
+            parts = []
+            if selected_styles:
+                parts.append(f"{len(selected_styles)} style(s): {', '.join(selected_styles[:3])}{'…' if len(selected_styles) > 3 else ''}")
+            if selected_countries:
+                parts.append(f"{len(selected_countries)} country(ies): {', '.join(selected_countries[:3])}{'…' if len(selected_countries) > 3 else ''}")
+            if year_from and year_to:
+                parts.append(f"years {year_from}–{year_to}")
+            print(f"\nPreferences: {' | '.join(parts)} | boost +{boost_strength}\n")
 
     if vibe_profile_path:
         print(f"Audio vibe profile: {vibe_profile_path.name}\n")

@@ -9,12 +9,15 @@ import numpy as np
 import pandas as pd
 
 from discogs_recommender.config import AppConfig
+from discogs_recommender.profile.discogs_client import DiscogsClient
+from discogs_recommender.profile.owned import valid_master_id
 from discogs_recommender.audio.fetch import fetch_and_download
 from discogs_recommender.audio.embed import (
     compute_candidate_embeddings,
     load_embedding_cache,
     save_embedding_cache,
 )
+from discogs_recommender.urls import discogs_release_url
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +78,104 @@ def _normalize_series(s: pd.Series) -> pd.Series:
     return (s - lo) / (hi - lo)
 
 
+def _release_have_want(
+    client: DiscogsClient, release_id: int, master_id: object
+) -> tuple[float | None, float | None, str]:
+    """Return (have, want, image_url) for a release, preferring master-level counts.
+
+    Master-level counts describe how well-known the *work* is across every
+    pressing, which is what the caps are really about — a rare repress of a
+    famous track shouldn't read as underground just because that pressing is.
+    """
+    have = want = None
+    image_url = ""
+    try:
+        data = client.get(
+            f"https://api.discogs.com/releases/{release_id}", what=f"release_{release_id}"
+        )
+        community = data.get("community") or {}
+        have, want = community.get("have"), community.get("want")
+        images = data.get("images") or []
+        if images:
+            image_url = images[0].get("uri", "")
+    except Exception as exc:
+        logger.warning("Release %s lookup failed: %s", release_id, exc)
+        return None, None, ""
+
+    mid = valid_master_id(master_id)
+    if mid:
+        try:
+            master = client.get(
+                f"https://api.discogs.com/masters/{mid}", what=f"master_{mid}"
+            )
+            main_rid = master.get("main_release")
+            if main_rid and int(main_rid) != release_id:
+                main = client.get(
+                    f"https://api.discogs.com/releases/{int(main_rid)}",
+                    what=f"release_{int(main_rid)}",
+                )
+                main_community = main.get("community") or {}
+                have = main_community.get("have", have)
+                want = main_community.get("want", want)
+        except Exception as exc:
+            logger.debug("Master %s lookup failed: %s", mid, exc)
+
+    return have, want, image_url
+
+
+def select_within_have_want_caps(ranked: pd.DataFrame, config: AppConfig) -> pd.DataFrame:
+    """Walk down *ranked* fetching have/want, keeping rows within the caps.
+
+    Only fetches as far down the ranked list as needed to fill top_n_final,
+    so a run costs a handful of API calls rather than one per pooled candidate.
+    Releases whose counts can't be fetched are kept (unknown ≠ too popular).
+    """
+    ac = config.audio
+    try:
+        client = DiscogsClient(config.discogs)
+    except ValueError as exc:
+        logger.warning(
+            "Skipping have/want caps (%s); taking the top %s by rank instead",
+            exc,
+            ac.top_n_final,
+        )
+        return ranked.head(ac.top_n_final).reset_index(drop=True)
+
+    keep: list[pd.Series] = []
+    checked = 0
+
+    for _, row in ranked.iterrows():
+        if len(keep) >= ac.top_n_final:
+            break
+        have, want, image_url = _release_have_want(
+            client, int(row["release_id"]), row.get("master_id")
+        )
+        checked += 1
+        if have is not None and have > ac.max_have_count:
+            continue
+        if want is not None and want > ac.max_want_count:
+            continue
+        row = row.copy()
+        row["have_count"] = have
+        row["want_count"] = want
+        if image_url:
+            row["image_url"] = image_url
+        keep.append(row)
+
+    logger.info(
+        "have/want caps (have≤%s, want≤%s): %s kept after checking %s of %s ranked",
+        ac.max_have_count, ac.max_want_count, len(keep), checked, len(ranked),
+    )
+    if len(keep) < ac.top_n_final:
+        logger.warning(
+            "Only %s releases passed the have/want caps (wanted %s) — the whole "
+            "pool was exhausted; loosen max_have_count/max_want_count or widen "
+            "score.top_n_export",
+            len(keep), ac.top_n_final,
+        )
+    return pd.DataFrame(keep).reset_index(drop=True)
+
+
 def audio_rank(
     df: pd.DataFrame,
     config: AppConfig,
@@ -98,9 +199,9 @@ def audio_rank(
 
     if not audio_paths:
         logger.warning(
-            "No audio downloaded; falling back to metadata score for top-%s", ac.top_n_final
+            "No audio downloaded; falling back to pool order for top-%s", ac.top_n_final
         )
-        return df.head(ac.top_n_final).copy()
+        return select_within_have_want_caps(df, config)
 
     # Load persisted embedding cache; only run EffNet on releases not yet cached
     cache_path = config.paths.candidate_embeddings_cache
@@ -121,10 +222,10 @@ def audio_rank(
 
     if not embeddings:
         logger.warning(
-            "No embeddings available for any candidate; falling back to metadata score for top-%s",
+            "No embeddings available for any candidate; falling back to pool order for top-%s",
             ac.top_n_final,
         )
-        return df.head(ac.top_n_final).copy()
+        return select_within_have_want_caps(df, config)
 
     active_profile = profile_path or config.paths.collection_embeddings
     if profile_path:
@@ -152,44 +253,20 @@ def audio_rank(
         "Audio similarity computed for %s / %s releases", n_audio, len(df)
     )
 
-    meta_col = "score" if "score" in df.columns else "metadata_score"
+    meta_col = "affinity_score" if "affinity_score" in df.columns else "audio_sim"
     norm_meta = _normalize_series(df[meta_col].fillna(0).astype(float))
     norm_audio = _normalize_series(df["audio_sim"])
     df["audio_blend_score"] = ac.audio_weight * norm_audio + (1.0 - ac.audio_weight) * norm_meta
 
-    # Hard 50/50 bucket split: half from affinity (style/label/artist matched),
-    # half from discovery (style-only, surfaces unknown labels). Each half is
-    # ranked independently by blend score so the best of each bucket wins.
-    bucket_col = df.get("bucket", pd.Series("affinity", index=df.index))
-    if not isinstance(bucket_col, pd.Series):
-        bucket_col = pd.Series("affinity", index=df.index)
-
-    n_each = ac.top_n_final // 2
-    affinity_top = (
-        df[bucket_col != "discovery"]
-        .sort_values("audio_blend_score", ascending=False)
-        .head(n_each)
-    )
-    discovery_top = (
-        df[bucket_col == "discovery"]
-        .sort_values("audio_blend_score", ascending=False)
-        .head(ac.top_n_final - n_each)
-    )
-    logger.info(
-        "Bucket split — affinity: %s | discovery: %s",
-        len(affinity_top), len(discovery_top),
-    )
-
-    top = (
-        pd.concat([affinity_top, discovery_top])
-        .sort_values("audio_sim", ascending=False)
-        .reset_index(drop=True)
-    )
+    # No bucket quotas here — with audio_weight this close to 1.0, the whole
+    # point is that the best-sounding tracks win regardless of which bucket
+    # they came from. Rank the whole pool by blend score, then walk down it
+    # applying the have/want caps until top_n_final releases pass.
+    ranked = df.sort_values("audio_blend_score", ascending=False).reset_index(drop=True)
+    top = select_within_have_want_caps(ranked, config)
 
     # Add convenience URL columns
-    top["discogs_url"] = top["release_id"].map(
-        lambda rid: f"https://www.discogs.com/release/{int(rid)}"
-    )
+    top["discogs_url"] = top["release_id"].map(discogs_release_url)
     top["youtube_url"] = top["release_id"].map(
         lambda rid: (url_map.get(int(rid)) or [""])[0]
     )
@@ -273,7 +350,7 @@ def run_audio_rank(config: AppConfig, *, force: bool = False, profile_path: Path
     export_cols = [
         c for c in [
             "release_id", "bucket", "title", "artists", "labels", "styles",
-            "country", "released", "score", "metadata_score",
+            "country", "released", "affinity_score", "style_match_count", "preference_match_count",
             "audio_sim", "audio_blend_score",
             "have_count", "want_count",
             "image_url", "discogs_url", "youtube_url",

@@ -64,8 +64,16 @@ def download_audio(
     track_idx: int = 0,
     timeout_s: int = 120,
     cache: bool = True,
+    cookies_from_browser: str = "",
 ) -> Path | None:
-    """Download full audio for *url* to *audio_dir*/{release_id}_t{track_idx}.wav."""
+    """Download full audio for *url* to *audio_dir*/{release_id}_t{track_idx}.wav.
+
+    *cookies_from_browser* (e.g. "chrome", "safari") is passed straight to
+    yt-dlp's `--cookies-from-browser` so it authenticates using that
+    browser's real, logged-in YouTube session. YouTube now blocks most
+    anonymous requests outright ("Sign in to confirm you're not a bot"), so
+    this is required for reliable downloads, not just an optimization.
+    """
     audio_dir.mkdir(parents=True, exist_ok=True)
     out_path = audio_dir / f"{release_id}_t{track_idx}.wav"
 
@@ -82,8 +90,10 @@ def download_audio(
         "--postprocessor-args", "ffmpeg:-ar 16000 -ac 1",
         "-o", str(out_path),
         "--quiet",
-        url,
     ]
+    if cookies_from_browser:
+        cmd += ["--cookies-from-browser", cookies_from_browser]
+    cmd.append(url)
     try:
         subprocess.run(cmd, check=True, timeout=timeout_s, capture_output=True)
         if out_path.exists():
@@ -158,6 +168,7 @@ def fetch_and_download(
                     track_idx=i,
                     timeout_s=audio_cfg.download_timeout_s,
                     cache=audio_cfg.cache_audio,
+                    cookies_from_browser=audio_cfg.cookies_from_browser,
                 )
                 futures[f] = (rid, i)
 

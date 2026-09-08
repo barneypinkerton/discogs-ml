@@ -18,13 +18,6 @@ paths:
   top10_file: exports/top10.csv
   candidate_audio_dir: candidate_audio
 
-pipeline:
-  default_stages:
-    - build_labels
-    - sync_profile
-    - discover
-    - score
-
 discogs:
   requests_per_min: 30
   per_page: 50
@@ -43,38 +36,31 @@ discover:
   top_artists_for_expansion: 10000
   top_labels_for_expansion: 1500
   candidate_pool_limit: 50000
-  compilation_pool_fraction: 0.10
-  discovery_pool_fraction: 0.25
-  preferred_style_pool_fraction: 0.20  # share of pool reserved for wizard-picked preferred styles, pulled in regardless of collection
-  min_style_match_count: 3
+  discovery_pool_fraction: 0.5  # share of the pool that's style-matched against styles learned from your collection/wantlist; affinity takes the rest. Ignored when the wizard supplies preferences — then affinity/discovery/preference split evenly three ways.
+  min_style_match_count: 2  # how many of your styles a release must match. Keep at/below max_release_styles — your own records average 2 styles, so a higher value structurally excludes focused records and admits only tag-heavy ones.
+  vinyl_only: true  # records only: 12" vinyl and LPs. Also what keeps DJ mixes/compilations out — those are near-universally CD or digital.
+  max_release_styles: 5  # skip releases tagged with more than this many styles total. Ranking is by matched-style count, so without this cap DJ mixes and self-released dumps tagged with 40+ styles outrank focused records by sheer volume.
   genre: Electronic
   sql_batch_size: 500
 
 score:
   max_per_artist: 2
   max_per_label: 3
-  top_n_export: 100
-  enrich_have_want_limit: 100
-  desirability_weight: 0.25
-  overknown_penalty_weight: 0.6
-  overknown_threshold: 500
-  max_have_count: 600
-  max_want_count: 600
-  exclude_owned_artists: true
-  metadata_score_weight: 0.4
-  style_affinity_weight: 3.0
-  country_affinity_weight: 1.5
-  year_affinity_weight: 1.5
+  top_n_export: 100  # size of the pool handed to audio_rank for EffNet analysis (every one gets downloaded + embedded, so this drives audio_rank's runtime)
+  exclude_owned_artists: true  # drop releases crediting an artist already in your collection/wantlist. Labels are never excluded — owning a label is the signal you want more from it.
 
 audio:
   top_n_final: 20
-  audio_weight: 0.6
+  audio_weight: 1.0  # 1.0 = pure audio similarity; metadata score has no say in final ranking
   cache_audio: true
   download_timeout_s: 120
   max_videos_per_release: 6
   download_workers: 4
   history_exclusion_runs: 0
   n_clusters: 4
+  max_have_count: 600  # applied during the final pick — walks down the audio-ranked pool until top_n_final releases pass
+  max_want_count: 600
+  cookies_from_browser: chrome  # required — YouTube now blocks most anonymous yt-dlp requests ("Sign in to confirm you're not a bot"); set to your logged-in browser (chrome/safari/firefox/etc.), or "" to disable
 
 label_graph:
   parse_progress_every: 500000

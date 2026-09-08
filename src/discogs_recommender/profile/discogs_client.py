@@ -31,6 +31,7 @@ class DiscogsClient:
                 "DISCOGS_USER_TOKEN and DISCOGS_USERNAME must be set in .env"
             )
         self.config = config
+        self.last_paginate_truncated = False
         self._sleep_s = 60.0 / max(config.requests_per_min, 1)
         self._ua = (
             f"DiscogsRecommender/0.1 (+https://www.discogs.com/user/{config.username})"
@@ -99,13 +100,16 @@ class DiscogsClient:
         per_page = per_page or self.config.per_page
         page = 1
         rows: list[dict] = []
+        self.last_paginate_truncated = False
         while True:
             try:
                 data = self.get(url, {"page": page, "per_page": per_page}, what=what)
             except DiscogsResourceError as exc:
                 logger.warning(
-                    "Stopping pagination for %s at page %s: %s", what, page, exc
+                    "Stopping pagination for %s at page %s: %s — result is incomplete",
+                    what, page, exc,
                 )
+                self.last_paginate_truncated = True
                 break
             rows.extend(data.get(result_key, []))
             pagination = data.get("pagination") or {}

@@ -46,22 +46,10 @@ def run_stage(
     elif name == "discover":
         discover_candidates(config, force=force, user_prefs=user_prefs)
     elif name == "score":
-        score_candidates(config, force=force, user_prefs=user_prefs)
+        # Preferences no longer affect scoring directly — they shape discover's
+        # style list, so score just consumes whatever candidates.csv holds.
+        score_candidates(config, force=force)
     elif name == "audio_rank":
         profile_path = user_prefs.vibe_profile_path if user_prefs else None
         run_audio_rank(config, force=force, profile_path=profile_path)
     logger.info("Finished stage: %s", name)
-
-
-def run_through(
-    last_stage: str,
-    config: AppConfig,
-    *,
-    force: bool = False,
-    user_prefs: UserPreferences | None = None,
-) -> None:
-    if last_stage not in STAGES:
-        raise KeyError(f"Unknown stage: {last_stage}")
-    idx = STAGES.index(last_stage)
-    for name in STAGES[: idx + 1]:
-        run_stage(name, config, force=force, user_prefs=user_prefs)
