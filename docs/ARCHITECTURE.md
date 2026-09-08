@@ -11,7 +11,7 @@ recommendations.csv + local MP3 collection embeddings → exports/top10/top10_vN
 
 ## Pipeline stages
 
-`pipeline.py` defines `STAGES` in this order; `run_stage`/`run_through` execute them via `cli.py`.
+`pipeline.py` defines `STAGES` in this order and `run_stage` executes a single one; `cli.py` drives `--through`/multi-stage runs directly by looping over `STAGES`.
 
 | Stage | Module | Output | Status |
 |-------|--------|--------|--------|
@@ -20,6 +20,25 @@ recommendations.csv + local MP3 collection embeddings → exports/top10/top10_vN
 | `discover` | `recommend/discover.py` | `exports/candidates.csv` | Done |
 | `score` | `recommend/score.py` | `exports/recommendations.csv` | Done |
 | `audio_rank` | `audio/fetch.py`, `audio/embed.py`, `audio/rank.py` | `exports/top10/top10_vN.csv` (versioned, one file per run) | Done |
+
+## Buckets
+
+`discover` builds the candidate pool from up to three buckets, each with its own SQL query and its own ranking signal:
+
+| Bucket | Source | Ranking signal |
+|--------|--------|----------------|
+| `affinity` | Artist/label affinity scores derived from your collection + wantlist (with label-family and cross-artist/label expansion) | `affinity_score` |
+| `discovery` | Releases matching the styles present in your collection/wantlist, with no artist/label link required | `style_match_count` |
+| `preference` | Wizard-supplied styles/countries/years — deliberately things your collection does *not* already point at | `preference_match_count` |
+
+Signals are never blended into a single score. `score` fills each bucket's quota independently, sharing artist/label cap and master/work dedup state across all of them (`_CapTracker`), and backfills from other buckets if one underfills. `audio_rank` then ranks the whole pool by audio similarity with no bucket quotas.
+
+Two ordering rules run in opposite directions and are easy to confuse:
+
+- **Attribution** (`discover`): a release qualifying for several buckets is assigned to the *narrowest* — preference, then discovery, then affinity.
+- **Selection** (`score`): buckets pick in *confidence* order — affinity, then discovery, then preference — so the collection-derived pick claims a contested cap slot.
+
+Compilations and non-vinyl formats are excluded at the SQL level in every bucket; there is no compilation bucket.
 
 The Discogs dump → SQLite ETL (`export_csv` / `load_sqlite`) is not implemented in this repo — it's handled by the vendored `vendor/discogs-xml2db` tool, run separately per the dump-import instructions in that submodule.
 
@@ -31,7 +50,7 @@ The one-time collection taste profile (`my_collection_embeddings.npz`, built fro
 source .venv/bin/activate
 cp .env.example .env   # set DISCOGS_USER_TOKEN, DISCOGS_USERNAME
 python main.py --through score
-python main.py audio_rank   # requires my_collection_embeddings.npz — see README "Step 0"
+python main.py audio_rank   # requires my_collection_embeddings.npz — see README "Step 1"
 ```
 
 Outputs:
