@@ -24,6 +24,16 @@ class DiscogsResourceError(RuntimeError):
     """
 
 
+class DiscogsClientError(RuntimeError):
+    """A 4xx response other than 429 (bad token, private collection, missing
+    release). The request itself is wrong, so retrying can't fix it.
+    """
+
+    def __init__(self, status_code: int, what: str) -> None:
+        super().__init__(f"HTTP {status_code} for {what}")
+        self.status_code = status_code
+
+
 class DiscogsClient:
     def __init__(self, config: DiscogsApiConfig) -> None:
         if not config.user_token or not config.username:
@@ -75,6 +85,9 @@ class DiscogsClient:
                     )
                     time.sleep(sleep_for)
                     continue
+                if 400 <= response.status_code < 500:
+                    # Raised outside the except below, so it is never retried.
+                    raise DiscogsClientError(response.status_code, what)
                 response.raise_for_status()
                 return response.json()
             except (requests.RequestException, JSONDecodeError) as exc:

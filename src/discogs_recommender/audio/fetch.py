@@ -20,7 +20,11 @@ _YTDLP_BIN: str = next(
 )
 
 from discogs_recommender.config import AppConfig
-from discogs_recommender.profile.discogs_client import DiscogsClient
+from discogs_recommender.profile.discogs_client import (
+    DiscogsClient,
+    DiscogsClientError,
+    DiscogsResourceError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +43,13 @@ def fetch_video_urls(
     client: DiscogsClient,
     max_per_release: int = 6,
 ) -> dict[int, list[str]]:
-    """Return all YouTube URLs for each release_id (capped at max_per_release)."""
+    """Return all YouTube URLs for each release_id (capped at max_per_release).
+
+    The result is persisted to the URL cache, so only *permanent* failures
+    (HTTP 500 broken resource, 404 missing release) are recorded as "no
+    videos". Transient failures are left out so the next run retries them,
+    and auth failures (401/403) abort, since every later lookup would fail too.
+    """
     result: dict[int, list[str]] = {}
     for i, rid in enumerate(release_ids):
         try:
@@ -48,9 +58,19 @@ def fetch_video_urls(
                 what=f"release_{rid}",
             )
             result[rid] = _get_video_urls(data)[:max_per_release]
-        except Exception as exc:
+        except DiscogsClientError as exc:
+            if exc.status_code in (401, 403):
+                raise
+            logger.warning("release %s video lookup failed: %s", rid, exc)
+            if exc.status_code == 404:
+                result[rid] = []
+        except DiscogsResourceError as exc:
             logger.warning("release %s video lookup failed: %s", rid, exc)
             result[rid] = []
+        except Exception as exc:
+            logger.warning(
+                "release %s video lookup failed (will retry next run): %s", rid, exc
+            )
         if (i + 1) % 10 == 0:
             logger.info("Fetched video URLs: %s / %s", i + 1, len(release_ids))
     return result

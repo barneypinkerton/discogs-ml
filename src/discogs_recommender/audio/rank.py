@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 import numpy as np
@@ -279,6 +280,23 @@ def audio_rank(
     return top
 
 
+_TOP10_VERSION_RE = re.compile(r"top10_v(\d+)\.csv")
+
+
+def _versioned_top10_files(top10_dir: Path) -> list[tuple[int, Path]]:
+    """Return ``(version, path)`` pairs sorted by version number.
+
+    Sorting numerically matters: a plain filename sort puts top10_v10 before
+    top10_v2.
+    """
+    found = []
+    for path in top10_dir.glob("top10_v*.csv"):
+        m = _TOP10_VERSION_RE.fullmatch(path.name)
+        if m:
+            found.append((int(m.group(1)), path))
+    return sorted(found)
+
+
 def _load_recent_recommendation_ids(exports_dir: Path, n_runs: int) -> set[int]:
     """Return release_ids that appeared in the last *n_runs* versioned top10 files."""
     if n_runs <= 0:
@@ -286,8 +304,7 @@ def _load_recent_recommendation_ids(exports_dir: Path, n_runs: int) -> set[int]:
     top10_dir = exports_dir / "top10"
     if not top10_dir.is_dir():
         return set()
-    existing = sorted(top10_dir.glob("top10_v*.csv"))
-    recent = existing[-n_runs:]
+    recent = [path for _, path in _versioned_top10_files(top10_dir)[-n_runs:]]
     seen: set[int] = set()
     for path in recent:
         try:
@@ -302,13 +319,8 @@ def _next_top10_path(exports_dir: Path) -> Path:
     """Return the next versioned path, e.g. exports/top10/top10_v3.csv."""
     top10_dir = exports_dir / "top10"
     top10_dir.mkdir(parents=True, exist_ok=True)
-    existing = sorted(top10_dir.glob("top10_v*.csv"))
-    if not existing:
-        next_v = 1
-    else:
-        import re
-        nums = [int(m.group(1)) for f in existing if (m := re.search(r"top10_v(\d+)\.csv", f.name))]
-        next_v = max(nums) + 1 if nums else 1
+    existing = _versioned_top10_files(top10_dir)
+    next_v = existing[-1][0] + 1 if existing else 1
     return top10_dir / f"top10_v{next_v}.csv"
 
 

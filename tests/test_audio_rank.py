@@ -150,3 +150,14 @@ def test_have_want_caps_skipped_without_api_credentials(
     out = rank_module.audio_rank(df, config)
 
     assert list(out["release_id"]) == [1, 2]
+
+
+def test_history_uses_newest_versions_numerically(tmp_path: Path) -> None:
+    """top10_v10 is newer than top10_v9, even though it sorts first as text."""
+    top10_dir = tmp_path / "top10"
+    top10_dir.mkdir()
+    for v in (1, 2, 9, 10):
+        pd.DataFrame({"release_id": [v]}).to_csv(top10_dir / f"top10_v{v}.csv", index=False)
+
+    assert rank_module._load_recent_recommendation_ids(tmp_path, 2) == {9, 10}
+    assert rank_module._next_top10_path(tmp_path).name == "top10_v11.csv"

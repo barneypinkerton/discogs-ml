@@ -68,3 +68,22 @@ def test_get_retries_then_succeeds_on_transient_error(monkeypatch: pytest.Monkey
 
     assert data == {"ok": True}
     assert calls["n"] == 2
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_get_does_not_retry_client_errors(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    """A bad token or missing resource fails fast instead of burning ~3 min of backoff."""
+    client = _client(monkeypatch)
+    calls = {"n": 0}
+
+    def fake_get(*_args, **_kwargs):
+        calls["n"] += 1
+        return _FakeResponse(status)
+
+    monkeypatch.setattr(discogs_client_module.requests, "get", fake_get)
+
+    with pytest.raises(discogs_client_module.DiscogsClientError) as exc_info:
+        client.get("https://api.discogs.com/fake", what="test")
+
+    assert exc_info.value.status_code == status
+    assert calls["n"] == 1
