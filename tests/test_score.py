@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from discogs_recommender.config import (
     AppConfig,
@@ -20,17 +21,11 @@ from discogs_recommender.recommend.score import select_recommendations
 def _minimal_config() -> AppConfig:
     root = PathsConfig(
         data_root=Path("/tmp"),
-        csv_dir=Path("/tmp/csv"),
         db_path=Path("/tmp/db.sqlite"),
-        labels_xml=Path("/tmp/labels.xml"),
-        catalog_dir=Path("/tmp/catalog"),
-        label_data_file=Path("/tmp/label_data.json"),
-        label_family_file=Path("/tmp/label_family.json"),
         embeddings_dir=Path("/tmp/embeddings"),
         collection_embeddings=Path("/tmp/c.npz"),
         candidate_embeddings_cache=Path("/tmp/candidate_cache.npz"),
         effnet_model=Path("/tmp/m.pb"),
-        top10_file=Path("/tmp/exports/top10.csv"),
         exports_dir=Path("/tmp/exports"),
         profile_dir=Path("/tmp/profile"),
         profile_releases=Path("/tmp/profile/releases.json"),
@@ -273,3 +268,56 @@ def test_bucket_caps_shared_across_buckets():
     out = select_recommendations(df, config)
     assert len(out) == 1, "max_per_artist=1 must bind across both buckets"
     assert out.iloc[0]["release_id"] == 1
+
+
+def test_is_various_only_flags_all_various_credits() -> None:
+    from discogs_recommender.recommend.score import _is_various
+
+    assert _is_various('["Various"]')
+    assert _is_various(["Various Artists"])
+    assert not _is_various('["Various", "Surgeon"]')
+    assert not _is_various("[]")  # no artist data is not a compilation
+    assert not _is_various(None)
+
+
+@pytest.mark.parametrize(
+    ("available", "total", "share", "expected"),
+    [
+        # 3 criteria: 50% to full matches, the rest split across 2 and 1.
+        ({3: 100, 2: 100, 1: 100}, 20, 0.5, {3: 10, 2: 5, 1: 5}),
+        # Odd remainder goes to the higher partial tier.
+        ({3: 100, 2: 100, 1: 100}, 11, 0.5, {3: 6, 2: 3, 1: 2}),
+        # A thin tier passes its leftover up to the highest tier with room.
+        ({3: 100, 2: 1, 1: 100}, 20, 0.5, {3: 14, 2: 1, 1: 5}),
+        # Only one tier present: it takes everything.
+        ({2: 100}, 20, 0.5, {2: 20}),
+        # share=1.0 is strict match-count order...
+        ({2: 100, 1: 100}, 20, 1.0, {2: 20, 1: 0}),
+        # ...which still falls through to partials once full matches run out.
+        ({2: 5, 1: 100}, 20, 1.0, {2: 5, 1: 15}),
+        # Not enough rows anywhere: take what exists.
+        ({2: 3, 1: 2}, 20, 0.5, {2: 3, 1: 2}),
+        ({}, 20, 0.5, {}),
+    ],
+)
+def test_preference_tier_quotas(available, total, share, expected) -> None:
+    from discogs_recommender.recommend.score import preference_tier_quotas
+
+    assert preference_tier_quotas(available, total, share) == expected
+
+
+def test_preference_picks_span_match_tiers() -> None:
+    """Score must not fill the preference quota top-down by match count."""
+    config = _minimal_config()
+    config.score.top_n_export = 30  # 10 per bucket
+    config.discover.preference_full_match_share = 0.5
+    df = _three_bucket_frame(100)
+    pref = df["bucket"] == "preference"
+    # First 50 preference rows match 3 criteria, the next 50 match 1.
+    tiers = [3] * 50 + [1] * 50
+    df.loc[pref, "preference_match_count"] = tiers
+
+    out = select_recommendations(df, config)
+    picked = out[out["bucket"] == "preference"]["preference_match_count"].tolist()
+
+    assert picked == [3] * 5 + [1] * 5

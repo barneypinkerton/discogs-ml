@@ -62,13 +62,15 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Skip the startup prompt and launch the preference wizard directly. "
-            "Prompts for styles, countries, and a year range to boost in scoring."
+            "Picks styles, countries, and a year range for discover's preference "
+            "bucket (things outside your collection), and/or an audio vibe "
+            "profile for audio_rank."
         ),
     )
     interactive_group.add_argument(
         "--no-interactive",
         action="store_true",
-        help="Skip the startup prompt and never launch the wizard (use pure collection-derived affinities).",
+        help="Skip the startup prompt and never launch the wizard (collection-derived buckets only).",
     )
     return parser
 
@@ -129,6 +131,10 @@ def main(argv: list[str] | None = None) -> None:
         idx = STAGES.index(args.through)
         stages_to_run = STAGES[: idx + 1]
     elif args.stage:
+        if args.stage not in STAGES:
+            parser.error(
+                f"invalid stage: {args.stage!r} (choose from {', '.join(STAGES)})"
+            )
         stages_to_run = [args.stage]
     else:
         parser.print_help()
@@ -137,9 +143,10 @@ def main(argv: list[str] | None = None) -> None:
     config = load_config(args.config)
 
     # Only ask what's actually relevant to the stage(s) about to run: styles/
-    # countries/years only affect discover/score, the vibe-profile question
-    # only affects audio_rank.
-    ask_prefs = any(name in ("discover", "score") for name in stages_to_run)
+    # countries/years only shape discover's preference bucket (score just
+    # consumes candidates.csv), the vibe-profile question only affects
+    # audio_rank.
+    ask_prefs = "discover" in stages_to_run
     ask_vibe = "audio_rank" in stages_to_run
 
     if args.interactive and not (ask_prefs or ask_vibe):
@@ -159,10 +166,10 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     prefs_active = user_prefs is not None and not user_prefs.is_empty()
-    # discover/score are the only stages preferences affect; force just those
-    # so a fresh wizard selection always takes effect even when their cached
-    # CSVs already exist, without forcing the (slower, API-bound)
-    # build_labels/sync_profile/audio_rank stages too.
+    # Preferences change discover's output, and score is built from that
+    # output, so force both so a fresh wizard selection always takes effect
+    # even when their cached CSVs already exist, without forcing the (slower,
+    # API-bound) sync_profile/audio_rank stages too.
     prefs_forced_stages = {"discover", "score"}
     if prefs_active:
         logger.info(

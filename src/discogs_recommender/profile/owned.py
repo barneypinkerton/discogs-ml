@@ -25,17 +25,6 @@ def owned_release_ids(profile: list[dict[str, Any]]) -> set[int]:
     return {int(row["release_id"]) for row in profile}
 
 
-def owned_collection_artist_ids(profile: list[dict[str, Any]]) -> set[int]:
-    """Discogs artist ids from collection releases (not wantlist)."""
-    ids: set[int] = set()
-    for row in profile:
-        if row.get("source") != "collection":
-            continue
-        for aid in row.get("artist_ids") or []:
-            ids.add(int(aid))
-    return ids
-
-
 def _parse_artist_ids(value: object) -> list[int]:
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return []
@@ -57,23 +46,6 @@ def _parse_artist_ids(value: object) -> list[int]:
         except (ValueError, TypeError):
             continue
     return ids
-
-
-def filter_owned_artists(
-    df: pd.DataFrame,
-    owned_artists: set[int],
-    *,
-    artist_ids_column: str = "artist_ids",
-) -> pd.DataFrame:
-    """Drop candidates that credit any artist already in the user's collection."""
-    if df.empty or not owned_artists:
-        return df
-
-    def credits_owned_artist(row: pd.Series) -> bool:
-        return bool(set(_parse_artist_ids(row.get(artist_ids_column))) & owned_artists)
-
-    mask = df.apply(credits_owned_artist, axis=1)
-    return df[~mask].reset_index(drop=True)
 
 
 def owned_master_ids(

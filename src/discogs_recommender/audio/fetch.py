@@ -133,14 +133,18 @@ def download_audio(
 def fetch_and_download(
     release_ids: list[int],
     config: AppConfig,
+    client: DiscogsClient | None = None,
 ) -> tuple[dict[int, list[Path]], dict[int, list[str]]]:
     """Fetch video URLs (cached) then download all tracks in parallel.
+
+    Pass a shared *client* so later lookups of the same releases reuse its
+    response cache.
 
     Returns:
         audio_paths — release_id → list of local wav paths (one per track)
         url_map     — release_id → list of YouTube URLs (for linking in the UI)
     """
-    client = DiscogsClient(config.discogs)
+    client = client or DiscogsClient(config.discogs)
     audio_cfg = config.audio
     audio_dir = config.paths.candidate_audio_dir
     audio_dir.mkdir(parents=True, exist_ok=True)

@@ -1,21 +1,29 @@
-"""Load configuration from YAML and environment variables."""
+"""Load configuration from YAML and environment variables.
+
+The dataclasses below are the single source of truth for defaults. YAML values
+override them key by key; a missing key falls back to the dataclass default,
+and an unrecognised key logs a warning instead of being silently ignored.
+"""
 
 from __future__ import annotations
 
+import logging
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import yaml
 from dotenv import load_dotenv
+
+logger = logging.getLogger(__name__)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_CONFIG = _REPO_ROOT / "config" / "default.yaml"
 
 
 def _expand(path: str | Path, data_root: Path) -> Path:
-    p = Path(path)
+    p = Path(path).expanduser()
     if p.is_absolute():
         return p
     return data_root / p
@@ -24,12 +32,7 @@ def _expand(path: str | Path, data_root: Path) -> Path:
 @dataclass
 class PathsConfig:
     data_root: Path
-    csv_dir: Path
     db_path: Path
-    labels_xml: Path
-    catalog_dir: Path
-    label_data_file: Path
-    label_family_file: Path
     embeddings_dir: Path
     collection_embeddings: Path
     candidate_embeddings_cache: Path
@@ -39,8 +42,32 @@ class PathsConfig:
     profile_releases: Path
     candidates_file: Path
     recommendations_file: Path
-    top10_file: Path
     candidate_audio_dir: Path
+
+
+# PathsConfig field -> (YAML key, default relative to data root, env override).
+# db_path is spelled db_file in YAML for backwards compatibility.
+_PATH_DEFAULTS: dict[str, tuple[str, str, str | None]] = {
+    "db_path": ("db_file", "db/discogs.sqlite", "DISCOGS_DB_PATH"),
+    "embeddings_dir": ("embeddings_dir", "embeddings", None),
+    "collection_embeddings": (
+        "collection_embeddings", "embeddings/my_collection_embeddings.npz", None
+    ),
+    "candidate_embeddings_cache": (
+        "candidate_embeddings_cache", "embeddings/candidate_embeddings_cache.npz", None
+    ),
+    "effnet_model": (
+        "effnet_model", "embeddings/discogs_artist_embeddings-effnet-bs64-1.pb", None
+    ),
+    "exports_dir": ("exports_dir", "exports", None),
+    "profile_dir": ("profile_dir", "profile", None),
+    "profile_releases": ("profile_releases", "profile/releases.json", None),
+    "candidates_file": ("candidates_file", "exports/candidates.csv", None),
+    "recommendations_file": (
+        "recommendations_file", "exports/recommendations.csv", None
+    ),
+    "candidate_audio_dir": ("candidate_audio_dir", "candidate_audio", None),
+}
 
 
 @dataclass
@@ -69,6 +96,7 @@ class DiscoverConfig:
     top_labels_for_expansion: int = 1_500
     candidate_pool_limit: int = 50_000
     discovery_pool_fraction: float = 0.5
+    preference_full_match_share: float = 1.0
     min_style_match_count: int = 2
     max_release_styles: int = 5
     vinyl_only: bool = True
@@ -79,7 +107,6 @@ class DiscoverConfig:
 @dataclass
 class AudioConfig:
     top_n_final: int = 20
-    audio_weight: float = 1.0
     cache_audio: bool = True
     download_timeout_s: int = 120
     max_videos_per_release: int = 6
@@ -109,11 +136,70 @@ class AppConfig:
     discover: DiscoverConfig
     score: ScoreConfig
     audio: AudioConfig
-    label_graph_parse_progress_every: int = 500_000
     repo_root: Path = field(default_factory=lambda: _REPO_ROOT)
     vendor_discogs_xml2db: Path = field(
         default_factory=lambda: _REPO_ROOT / "vendor" / "discogs-xml2db"
     )
+
+
+_KNOWN_SECTIONS = {"paths", "discogs", "profile", "discover", "score", "audio"}
+
+
+def _to_bool(value: Any) -> bool:
+    # bool("false") is True, so strings need parsing rather than a cast.
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "yes", "on", "1"):
+            return True
+        if lowered in ("false", "no", "off", "0", ""):
+            return False
+        raise ValueError(f"not a boolean: {value!r}")
+    return bool(value)
+
+
+# Field annotations are strings under `from __future__ import annotations`.
+_COERCE = {"int": int, "float": float, "str": str, "bool": _to_bool}
+
+_T = TypeVar("_T")
+
+
+def _warn_unknown(section: str, keys: set[str]) -> None:
+    for key in sorted(keys):
+        logger.warning("Ignoring unknown config key %s.%s", section, key)
+
+
+def _section(cls: type[_T], raw: dict[str, Any] | None, name: str, **fixed: Any) -> _T:
+    """Build *cls* from a YAML section, falling back to the dataclass defaults.
+
+    *fixed* supplies values that never come from YAML (e.g. secrets from the
+    environment); those keys are treated as unknown if they appear in YAML.
+    """
+    raw = raw or {}
+    settable = {f.name: f for f in fields(cls) if f.name not in fixed}
+    _warn_unknown(name, set(raw) - set(settable))
+    kwargs: dict[str, Any] = dict(fixed)
+    for key, value in raw.items():
+        f = settable.get(key)
+        if f is None:
+            continue
+        try:
+            kwargs[key] = _COERCE[str(f.type)](value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid config value {name}.{key}={value!r}: {exc}") from exc
+    return cls(**kwargs)
+
+
+def _paths(raw: dict[str, Any] | None, data_root: Path) -> PathsConfig:
+    raw = raw or {}
+    yaml_keys = {yaml_key for yaml_key, _, _ in _PATH_DEFAULTS.values()}
+    _warn_unknown("paths", set(raw) - yaml_keys)
+    resolved: dict[str, Path] = {}
+    for attr, (yaml_key, default, env_var) in _PATH_DEFAULTS.items():
+        value = (env_var and os.environ.get(env_var)) or raw.get(yaml_key, default)
+        resolved[attr] = _expand(value, data_root)
+    return PathsConfig(data_root=data_root, **resolved)
 
 
 def load_config(config_path: Path | None = None) -> AppConfig:
@@ -122,146 +208,24 @@ def load_config(config_path: Path | None = None) -> AppConfig:
     with open(config_path, encoding="utf-8") as f:
         raw: dict[str, Any] = yaml.safe_load(f) or {}
 
+    for section in sorted(set(raw) - _KNOWN_SECTIONS):
+        logger.warning("Ignoring unknown config section %r", section)
+
     data_root = Path(
         os.environ.get("DISCOGS_DATA_ROOT", str(Path.home() / "DiscogsData"))
     ).expanduser()
 
-    paths_raw = raw.get("paths", {})
-    paths = PathsConfig(
-        data_root=data_root,
-        csv_dir=_expand(paths_raw.get("csv_dir", "csv"), data_root),
-        db_path=_expand(
-            os.environ.get("DISCOGS_DB_PATH", paths_raw.get("db_file", "db/discogs.sqlite")),
-            data_root,
-        ),
-        labels_xml=_expand(
-            os.environ.get(
-                "DISCOGS_LABELS_XML",
-                paths_raw.get("labels_xml", "xml/discogs_20250101_labels.xml"),
-            ),
-            data_root,
-        ),
-        catalog_dir=_expand(paths_raw.get("catalog_dir", "catalog"), data_root),
-        label_data_file=_expand(
-            paths_raw.get("label_data_file", "catalog/label_data.json"), data_root
-        ),
-        label_family_file=_expand(
-            paths_raw.get("label_family_file", "catalog/label_family.json"), data_root
-        ),
-        embeddings_dir=_expand(paths_raw.get("embeddings_dir", "embeddings"), data_root),
-        collection_embeddings=_expand(
-            paths_raw.get(
-                "collection_embeddings", "embeddings/my_collection_embeddings.npz"
-            ),
-            data_root,
-        ),
-        candidate_embeddings_cache=_expand(
-            paths_raw.get(
-                "candidate_embeddings_cache",
-                "embeddings/candidate_embeddings_cache.npz",
-            ),
-            data_root,
-        ),
-        effnet_model=_expand(
-            paths_raw.get(
-                "effnet_model", "embeddings/discogs_artist_embeddings-effnet-bs64-1.pb"
-            ),
-            data_root,
-        ),
-        exports_dir=_expand(paths_raw.get("exports_dir", "exports"), data_root),
-        profile_dir=_expand(paths_raw.get("profile_dir", "profile"), data_root),
-        profile_releases=_expand(
-            paths_raw.get("profile_releases", "profile/releases.json"), data_root
-        ),
-        candidates_file=_expand(
-            paths_raw.get("candidates_file", "exports/candidates.csv"), data_root
-        ),
-        recommendations_file=_expand(
-            paths_raw.get("recommendations_file", "exports/recommendations.csv"),
-            data_root,
-        ),
-        top10_file=_expand(
-            paths_raw.get("top10_file", "exports/top10.csv"),
-            data_root,
-        ),
-        candidate_audio_dir=_expand(
-            paths_raw.get("candidate_audio_dir", "candidate_audio"), data_root
-        ),
-    )
-
-    discogs_raw = raw.get("discogs", {})
-    profile_raw = raw.get("profile", {})
-    discover_raw = raw.get("discover", {})
-    score_raw = raw.get("score", {})
-    audio_raw = raw.get("audio", {})
-    label_graph = raw.get("label_graph", {})
-
-    token = os.environ.get("DISCOGS_USER_TOKEN", "").strip()
-    username = os.environ.get("DISCOGS_USERNAME", "").strip()
-
     return AppConfig(
-        paths=paths,
-        discogs=DiscogsApiConfig(
-            user_token=token,
-            username=username,
-            requests_per_min=int(discogs_raw.get("requests_per_min", 30)),
-            per_page=int(discogs_raw.get("per_page", 50)),
-            timeout_s=int(discogs_raw.get("timeout_s", 40)),
-            max_retries=int(discogs_raw.get("max_retries", 7)),
+        paths=_paths(raw.get("paths"), data_root),
+        discogs=_section(
+            DiscogsApiConfig,
+            raw.get("discogs"),
+            "discogs",
+            user_token=os.environ.get("DISCOGS_USER_TOKEN", "").strip(),
+            username=os.environ.get("DISCOGS_USERNAME", "").strip(),
         ),
-        profile=ProfileConfig(
-            collection_weight=float(profile_raw.get("collection_weight", 1.0)),
-            wantlist_weight=float(profile_raw.get("wantlist_weight", 1.5)),
-        ),
-        discover=DiscoverConfig(
-            family_decay=float(discover_raw.get("family_decay", 0.85)),
-            sibling_decay_factor=float(
-                discover_raw.get("sibling_decay_factor", 0.7)
-            ),
-            artist_to_label_decay=float(
-                discover_raw.get("artist_to_label_decay", 0.7)
-            ),
-            label_to_artist_decay=float(
-                discover_raw.get("label_to_artist_decay", 0.5)
-            ),
-            top_artists_for_expansion=int(
-                discover_raw.get("top_artists_for_expansion", 100)
-            ),
-            top_labels_for_expansion=int(
-                discover_raw.get("top_labels_for_expansion", 80)
-            ),
-            candidate_pool_limit=int(
-                discover_raw.get("candidate_pool_limit", 50_000)
-            ),
-            discovery_pool_fraction=float(
-                discover_raw.get("discovery_pool_fraction", 0.5)
-            ),
-            min_style_match_count=int(discover_raw.get("min_style_match_count", 2)),
-            max_release_styles=int(discover_raw.get("max_release_styles", 5)),
-            vinyl_only=bool(discover_raw.get("vinyl_only", True)),
-            genre=str(discover_raw.get("genre", "Electronic")),
-            sql_batch_size=int(discover_raw.get("sql_batch_size", 500)),
-        ),
-        score=ScoreConfig(
-            max_per_artist=int(score_raw.get("max_per_artist", 3)),
-            max_per_label=int(score_raw.get("max_per_label", 5)),
-            top_n_export=int(score_raw.get("top_n_export", 100)),
-            exclude_owned_artists=bool(score_raw.get("exclude_owned_artists", True)),
-        ),
-        audio=AudioConfig(
-            top_n_final=int(audio_raw.get("top_n_final", 10)),
-            audio_weight=float(audio_raw.get("audio_weight", 1.0)),
-            cache_audio=bool(audio_raw.get("cache_audio", True)),
-            download_timeout_s=int(audio_raw.get("download_timeout_s", 120)),
-            max_videos_per_release=int(audio_raw.get("max_videos_per_release", 6)),
-            download_workers=int(audio_raw.get("download_workers", 4)),
-            history_exclusion_runs=int(audio_raw.get("history_exclusion_runs", 3)),
-            n_clusters=int(audio_raw.get("n_clusters", 4)),
-            cookies_from_browser=str(audio_raw.get("cookies_from_browser", "")),
-            max_have_count=int(audio_raw.get("max_have_count", 600)),
-            max_want_count=int(audio_raw.get("max_want_count", 600)),
-        ),
-        label_graph_parse_progress_every=int(
-            label_graph.get("parse_progress_every", 500_000)
-        ),
+        profile=_section(ProfileConfig, raw.get("profile"), "profile"),
+        discover=_section(DiscoverConfig, raw.get("discover"), "discover"),
+        score=_section(ScoreConfig, raw.get("score"), "score"),
+        audio=_section(AudioConfig, raw.get("audio"), "audio"),
     )

@@ -63,9 +63,12 @@ def _primary_label_key(row: pd.Series) -> int | str | None:
     return labels[0] if labels else None
 
 
-def _primary_style(row: pd.Series) -> str | None:
-    styles = _parse_list_column(row.get("styles"))
-    return styles[0] if styles else None
+def _is_various(artists: object) -> bool:
+    """True when every credited artist is "Various" (a compilation)."""
+    names = {str(a).strip().lower() for a in _parse_list_column(artists)}
+    # bool() guard: an empty set is a subset of anything, which would drop
+    # every release with no artist data as a "compilation".
+    return bool(names) and names <= {"various", "various artists"}
 
 
 def _work_dedup_key(row: pd.Series) -> tuple[int | str | None, str]:
@@ -298,6 +301,43 @@ def _bucket_targets(
     return targets
 
 
+def preference_tier_quotas(
+    available: dict[int, int], total: int, full_share: float
+) -> dict[int, int]:
+    """Split *total* preference slots across match-count tiers.
+
+    *available* maps tier (how many wizard criteria a release matches) to how
+    many releases sit in it. The top tier present gets *full_share* of the
+    slots and the lower tiers split the rest evenly, so partial matches get
+    through even when full matches alone could fill every slot. A tier with
+    fewer releases than its quota passes the leftover on, highest tier first,
+    so the total is still met when the pool allows. full_share=1.0 reproduces
+    strict match-count order.
+    """
+    tiers = sorted((t for t, n in available.items() if n > 0), reverse=True)
+    if not tiers or total <= 0:
+        return {}
+    full_share = min(max(full_share, 0.0), 1.0)
+    top, lower = tiers[0], tiers[1:]
+
+    quotas = {top: total}
+    if lower:
+        quotas[top] = min(total, int(total * full_share + 0.5))
+        base, extra = divmod(total - quotas[top], len(lower))
+        for i, tier in enumerate(lower):
+            quotas[tier] = base + (1 if i < extra else 0)
+
+    quotas = {t: min(q, available[t]) for t, q in quotas.items()}
+    slack = total - sum(quotas.values())
+    for tier in tiers:
+        if slack <= 0:
+            break
+        add = min(slack, available[tier] - quotas[tier])
+        quotas[tier] += add
+        slack -= add
+    return quotas
+
+
 def select_recommendations(
     df: pd.DataFrame,
     config: AppConfig,
@@ -344,8 +384,32 @@ def select_recommendations(
         " | ".join(f"{b}: {targets.get(b, 0)}" for b in present),
     )
 
+    def _pick_preference(pool: pd.DataFrame, n: int) -> list[pd.Series]:
+        """Fill the preference quota tier by tier (see preference_tier_quotas).
+
+        Picking straight down the pool would give every slot to full matches,
+        since the pool is sorted by match count.
+        """
+        if "preference_match_count" not in pool.columns:
+            return _pick(pool, n)
+        tier = pool["preference_match_count"].fillna(0).astype(int)
+        quotas = preference_tier_quotas(
+            tier.value_counts().to_dict(), n, config.discover.preference_full_match_share
+        )
+        chosen: list[pd.Series] = []
+        for t in sorted(quotas, reverse=True):
+            chosen += _pick(pool[tier == t], quotas[t])
+        # Caps/dedup can leave a tier short; top up from the whole pool.
+        # Already-chosen rows are rejected by the tracker's dedup state.
+        if len(chosen) < n:
+            chosen += _pick(pool, n - len(chosen))
+        return chosen
+
     pools = {b: ranked[bucket_col == b] for b in present}
-    picks = {b: _pick(pools[b], targets.get(b, 0)) for b in present}
+    picks = {
+        b: (_pick_preference if b == "preference" else _pick)(pools[b], targets.get(b, 0))
+        for b in present
+    }
 
     # If a bucket came up short of its quota (e.g. the owned-artist filter guts
     # the affinity pool, since it's built from artists you already know), let
@@ -412,10 +476,6 @@ def score_candidates(config: AppConfig, *, force: bool = False) -> Path:
         # compilation exclusion in discover.py — discover_candidates() reuses
         # its cache on file existence alone, so this guards against Various
         # Artists compilations silently leaking back into recommendations.
-        def _is_various(val: object) -> bool:
-            names = {str(a).strip().lower() for a in _parse_list_column(val)}
-            return names <= {"various", "various artists"}
-
         before_va = len(df)
         df = df[~df["artists"].apply(_is_various)].reset_index(drop=True)
         if len(df) != before_va:
@@ -453,6 +513,9 @@ def score_candidates(config: AppConfig, *, force: bool = False) -> Path:
         # wantlist. Labels are deliberately NOT excluded: owning a label is the
         # signal that you want *more* from it, so a release on a label you own
         # by an artist you don't own is exactly what the affinity bucket is for.
+        # discover already applies this in SQL; this repeat is a safety net
+        # for a candidates.csv cached before that change (or a profile synced
+        # since), and normally removes nothing.
         if config.score.exclude_owned_artists and profile:
             owned_artist_ids: set[int] = {
                 int(aid)

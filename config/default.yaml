@@ -1,12 +1,7 @@
 # Paths are resolved relative to DISCOGS_DATA_ROOT unless absolute.
 
 paths:
-  csv_dir: csv
   db_file: db/discogs.sqlite
-  labels_xml: xml/discogs_20250101_labels.xml
-  catalog_dir: catalog
-  label_data_file: catalog/label_data.json
-  label_family_file: catalog/label_family.json
   embeddings_dir: embeddings
   collection_embeddings: embeddings/my_collection_embeddings.npz
   effnet_model: embeddings/discogs_artist_embeddings-effnet-bs64-1.pb
@@ -15,7 +10,6 @@ paths:
   profile_releases: profile/releases.json
   candidates_file: exports/candidates.csv
   recommendations_file: exports/recommendations.csv
-  top10_file: exports/top10.csv
   candidate_audio_dir: candidate_audio
 
 discogs:
@@ -37,6 +31,7 @@ discover:
   top_labels_for_expansion: 1500
   candidate_pool_limit: 50000
   discovery_pool_fraction: 0.5  # share of the pool that's style-matched against styles learned from your collection/wantlist; affinity takes the rest. Ignored when the wizard supplies preferences — then affinity/discovery/preference split evenly three ways.
+  preference_full_match_share: 1.0  # share of preference slots for releases matching ALL your wizard criteria; below 1.0 the rest is split evenly across partial-match levels. Kept at 1.0 (full matches first, partials only once those run out) — a 2026-11-07 run at 0.5 gave partial picks that were mostly noise, e.g. off-style records matching on country alone.
   min_style_match_count: 2  # how many of your styles a release must match. Keep at/below max_release_styles — your own records average 2 styles, so a higher value structurally excludes focused records and admits only tag-heavy ones.
   vinyl_only: true  # records only: 12" vinyl and LPs. Also what keeps DJ mixes/compilations out — those are near-universally CD or digital.
   max_release_styles: 5  # skip releases tagged with more than this many styles total. Ranking is by matched-style count, so without this cap DJ mixes and self-released dumps tagged with 40+ styles outrank focused records by sheer volume.
@@ -51,7 +46,6 @@ score:
 
 audio:
   top_n_final: 20
-  audio_weight: 1.0  # 1.0 = pure audio similarity; metadata score has no say in final ranking
   cache_audio: true
   download_timeout_s: 120
   max_videos_per_release: 6
@@ -61,6 +55,3 @@ audio:
   max_have_count: 600  # applied during the final pick — walks down the audio-ranked pool until top_n_final releases pass
   max_want_count: 600
   cookies_from_browser: chrome  # required — YouTube now blocks most anonymous yt-dlp requests ("Sign in to confirm you're not a bot"); set to your logged-in browser (chrome/safari/firefox/etc.), or "" to disable
-
-label_graph:
-  parse_progress_every: 500000

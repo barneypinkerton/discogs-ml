@@ -18,6 +18,7 @@ from discogs_recommender.profile.owned import (
     owned_release_ids,
 )
 from discogs_recommender.profile.sync import load_profile
+from discogs_recommender.recommend.score import preference_tier_quotas
 from discogs_recommender.ui.preferences import UserPreferences
 
 logger = logging.getLogger(__name__)
@@ -209,6 +210,7 @@ def _load_temp_tables(
     label_scores: dict[int, float],
     owned_releases: set[int],
     owned_masters: set[int],
+    owned_artists: set[int],
 ) -> None:
     """Write affinity scores and owned sets into SQLite temp tables."""
     for tbl in (
@@ -216,6 +218,7 @@ def _load_temp_tables(
         "tmp_label_affinity",
         "tmp_owned_release",
         "tmp_owned_master",
+        "tmp_owned_artist",
     ):
         conn.execute(f"DROP TABLE IF EXISTS {tbl}")
 
@@ -227,6 +230,7 @@ def _load_temp_tables(
     )
     conn.execute("CREATE TEMP TABLE tmp_owned_release (release_id INTEGER PRIMARY KEY)")
     conn.execute("CREATE TEMP TABLE tmp_owned_master (master_id INTEGER PRIMARY KEY)")
+    conn.execute("CREATE TEMP TABLE tmp_owned_artist (artist_id INTEGER PRIMARY KEY)")
 
     conn.executemany("INSERT INTO tmp_artist_affinity VALUES (?, ?)", artist_scores.items())
     conn.executemany("INSERT INTO tmp_label_affinity VALUES (?, ?)", label_scores.items())
@@ -236,13 +240,18 @@ def _load_temp_tables(
     conn.executemany(
         "INSERT INTO tmp_owned_master VALUES (?)", ((m,) for m in owned_masters)
     )
+    conn.executemany(
+        "INSERT INTO tmp_owned_artist VALUES (?)", ((a,) for a in owned_artists)
+    )
     conn.commit()
     logger.info(
-        "Temp tables loaded — artists: %s | labels: %s | owned releases: %s | owned masters: %s",
+        "Temp tables loaded — artists: %s | labels: %s | owned releases: %s | "
+        "owned masters: %s | owned artists: %s",
         len(artist_scores),
         len(label_scores),
         len(owned_releases),
         len(owned_masters),
+        len(owned_artists),
     )
 
 
@@ -286,6 +295,27 @@ _OWNED_EXCLUSION = """AND r.id NOT IN (SELECT release_id FROM tmp_owned_release)
       AND r.id NOT IN (SELECT release_id FROM release_artist
           WHERE LOWER(TRIM(artist_name)) = 'various')"""
 
+# Releases crediting an artist already in the collection/wantlist. Applied in
+# SQL (not just in score) so these rows never take up pool slots: the
+# affinity bucket ranks by artist affinity, and the artists with the highest
+# affinity are exactly the ones you already own, so filtering them after the
+# LIMIT left most of that bucket's quota as rows score would throw away.
+# Owned artists keep their affinity scores; those still drive the
+# artist→label expansion.
+_OWNED_ARTIST_EXCLUSION = """
+      AND r.id NOT IN (
+          SELECT ra_o.release_id FROM release_artist ra_o
+          JOIN tmp_owned_artist oa ON ra_o.artist_id = oa.artist_id
+          WHERE ra_o.extra = 0
+      )"""
+
+
+def _exclusions(config: AppConfig) -> str:
+    """SQL exclusion clauses shared by every bucket query."""
+    if config.score.exclude_owned_artists:
+        return _OWNED_EXCLUSION + _OWNED_ARTIST_EXCLUSION
+    return _OWNED_EXCLUSION
+
 
 # Records only: 12" vinyl and LPs. Besides matching what you actually buy, this
 # is what keeps DJ mixes and compilations out — they're near-universally CD or
@@ -296,6 +326,23 @@ _VINYL_FILTER = """AND EXISTS (
             AND rf.name = 'Vinyl'
             AND (rf.descriptions LIKE '%12"%' OR rf.descriptions LIKE '%LP%')
       )"""
+
+
+# Tiebreak for every bucket: a fixed pseudo-random shuffle of release ids
+# (Knuth multiplicative hash, stays well inside SQLite's 64-bit integers).
+#
+# Each bucket's ranking signal is coarse — a handful of distinct style-match
+# counts or preference tiers, and heavily repeated affinity sums — so the
+# tiebreak decides most of the order. It used to be `released DESC`, which
+# made each bucket "the newest records that qualify": a 1995–2008 preference
+# range came back as 33 picks from 2008, and discovery as all 2023–24. A
+# shuffle spreads picks across years in proportion to how many releases each
+# year has, and being fixed keeps runs reproducible and comparable.
+_SHUFFLE_KEY = "(({col} * 2654435761) % 4294967296)"
+
+
+def _shuffle(col: str = "r.id") -> str:
+    return _SHUFFLE_KEY.format(col=col)
 
 
 _CANDIDATE_SQL = """
@@ -323,9 +370,13 @@ _CANDIDATE_SQL = """
         GROUP BY rl.release_id
     ) la ON r.id = la.release_id
     WHERE rg.genre = ?
+      -- Only releases with a real artist or label link. Without this, once
+      -- the linked releases run out the LIMIT fills with arbitrary
+      -- zero-score releases labelled "affinity".
+      AND (aa.max_score IS NOT NULL OR la.max_score IS NOT NULL)
       {owned_exclusion}
       {vinyl_filter}
-    ORDER BY affinity_score DESC
+    ORDER BY affinity_score DESC, {shuffle_key}
     LIMIT ?
 """
 
@@ -363,10 +414,9 @@ _STYLE_MATCH_SQL = """
     GROUP BY r.id
     HAVING COUNT(DISTINCT rs.style) >= {min_style_matches}
     -- Most of the pool ties on matched-style count (a 5-way cap leaves few
-    -- distinct values), so recency is the explicit tiebreak: discovery
-    -- surfaces the newest records in your styles rather than whichever rows
-    -- SQLite happened to scan first.
-    ORDER BY COUNT(DISTINCT rs.style) DESC, r.released DESC
+    -- distinct values), so the shuffle tiebreak (see _SHUFFLE_KEY) decides
+    -- which of them make the pool.
+    ORDER BY COUNT(DISTINCT rs.style) DESC, {shuffle_key}
     LIMIT ?
 """
 
@@ -375,29 +425,47 @@ _STYLE_MATCH_SQL = """
 # already point at — explicit wizard picks for styles/countries/eras you don't
 # own. It sits alongside affinity/discovery with its own quota rather than
 # overriding them, so wizard picks add representation instead of becoming the
-# whole run. Releases matching more of the criteria rank higher.
+# whole run.
+#
+# Releases are grouped into tiers by how many criteria they match. A single
+# ORDER BY match count + LIMIT would hand every row to full matches (there
+# are always more of those than the limit), so this returns up to `limit`
+# rows of *each* tier (shuffled, see _SHUFFLE_KEY) and
+# _query_preference_bucket splits the quota across tiers in Python.
 _PREFERENCE_SQL = """
-    SELECT
-        r.id      AS release_id,
-        r.title,
-        r.country,
-        r.released,
-        r.master_id,
-        0.0       AS affinity_score,
-        0         AS style_match_count,
-        ({criteria_sum}) AS preference_match_count
-    FROM release r
-    JOIN release_genre rg ON r.id = rg.release_id
-    WHERE rg.genre = ?
-      AND ({criteria_any})
-      AND (
-          SELECT COUNT(DISTINCT rs_all.style) FROM release_style rs_all
-          WHERE rs_all.release_id = r.id
-      ) <= {max_release_styles}
-      {owned_exclusion}
-      {vinyl_filter}
-    ORDER BY preference_match_count DESC, r.released DESC
-    LIMIT ?
+    WITH matched AS (
+        SELECT
+            r.id      AS release_id,
+            r.title,
+            r.country,
+            r.released,
+            r.master_id,
+            0.0       AS affinity_score,
+            0         AS style_match_count,
+            ({criteria_sum}) AS preference_match_count,
+            {shuffle_key} AS shuffle_key
+        FROM release r
+        JOIN release_genre rg ON r.id = rg.release_id
+        WHERE rg.genre = ?
+          AND ({criteria_any})
+          AND (
+              SELECT COUNT(DISTINCT rs_all.style) FROM release_style rs_all
+              WHERE rs_all.release_id = r.id
+          ) <= {max_release_styles}
+          {owned_exclusion}
+          {vinyl_filter}
+    ),
+    ranked AS (
+        SELECT *, ROW_NUMBER() OVER (
+            PARTITION BY preference_match_count ORDER BY shuffle_key
+        ) AS tier_rank
+        FROM matched
+    )
+    SELECT release_id, title, country, released, master_id,
+           affinity_score, style_match_count, preference_match_count
+    FROM ranked
+    WHERE tier_rank <= ?
+    ORDER BY preference_match_count DESC, shuffle_key
 """
 
 
@@ -444,7 +512,10 @@ def _query_preference_bucket(
     user_prefs: UserPreferences | None,
     limit: int,
 ) -> pd.DataFrame:
-    """Releases matching any wizard criterion, ranked by how many they match."""
+    """Releases matching any wizard criterion, with *limit* split across
+    match-count tiers (see score.preference_tier_quotas) so partial matches
+    are represented, not just full ones.
+    """
     conditions, params = _preference_criteria(user_prefs)
     if not conditions or limit <= 0:
         return pd.DataFrame()
@@ -456,13 +527,34 @@ def _query_preference_bucket(
     sql = _PREFERENCE_SQL.format(
         criteria_sum=criteria_sum,
         criteria_any=criteria_any,
-        owned_exclusion=_OWNED_EXCLUSION,
+        owned_exclusion=_exclusions(config),
+        shuffle_key=_shuffle(),
         max_release_styles=dc.max_release_styles,
         vinyl_filter=_VINYL_FILTER if dc.vinyl_only else "",
     )
     # Bind order follows the SQL text: the sum in SELECT, then genre, then the
-    # same criteria again in WHERE, then the limit.
-    return pd.read_sql(sql, conn, params=[*params, dc.genre, *params, limit])
+    # same criteria again in WHERE, then the per-tier row limit.
+    df = pd.read_sql(sql, conn, params=[*params, dc.genre, *params, limit])
+    if df.empty:
+        return df
+
+    quotas = preference_tier_quotas(
+        df["preference_match_count"].value_counts().to_dict(),
+        limit,
+        dc.preference_full_match_share,
+    )
+    # Rows arrive sorted by tier, then by the shuffle key, so head() per tier
+    # takes a year-spread sample of each rather than its newest releases.
+    kept = [
+        df[df["preference_match_count"] == tier].head(quota)
+        for tier, quota in sorted(quotas.items(), reverse=True)
+    ]
+    out = pd.concat(kept, ignore_index=True)
+    logger.info(
+        "Preference tiers (criteria matched: rows) — %s",
+        " | ".join(f"{t}: {q}" for t, q in sorted(quotas.items(), reverse=True)),
+    )
+    return out
 
 
 def _query_all_electronic(
@@ -512,7 +604,9 @@ def _query_all_electronic(
     vinyl_filter = _VINYL_FILTER if dc.vinyl_only else ""
     affinity = pd.read_sql(
         _CANDIDATE_SQL.format(
-            owned_exclusion=_OWNED_EXCLUSION, vinyl_filter=vinyl_filter
+            owned_exclusion=_exclusions(config),
+            vinyl_filter=vinyl_filter,
+            shuffle_key=_shuffle(),
         ),
         conn,
         params=[dc.genre, affinity_limit],
@@ -525,7 +619,8 @@ def _query_all_electronic(
         discovery = pd.read_sql(
             _STYLE_MATCH_SQL.format(
                 style_placeholders=style_placeholders,
-                owned_exclusion=_OWNED_EXCLUSION,
+                owned_exclusion=_exclusions(config),
+                shuffle_key=_shuffle(),
                 min_style_matches=min_style_matches,
                 max_release_styles=dc.max_release_styles,
                 vinyl_filter=vinyl_filter,
@@ -541,10 +636,16 @@ def _query_all_electronic(
     # Concat order matters: drop_duplicates keeps the first occurrence, so a
     # release qualifying for several buckets is attributed to the narrowest
     # one (preference, then discovery) rather than being absorbed by affinity.
+    # Empty buckets are left out: pandas counts their (all-missing) columns
+    # when picking dtypes, which would turn release_id into float64 and write
+    # ids like "3772.0" to candidates.csv.
+    frames = [f for f in (preference, discovery, affinity) if not f.empty]
     df = (
-        pd.concat([preference, discovery, affinity], ignore_index=True)
+        pd.concat(frames, ignore_index=True)
         .drop_duplicates(subset=["release_id"])
         .reset_index(drop=True)
+        if frames
+        else pd.DataFrame()
     )
     logger.info(
         "Raw candidate pool: %s releases (%s affinity, %s discovery, %s preference)",
@@ -674,7 +775,17 @@ def discover_candidates(
         )
         _expand_label_families(conn, label_scores, config)
         _expand_cross_affinity(conn, artist_scores, label_scores, config)
-        _load_temp_tables(conn, artist_scores, label_scores, owned_release_set, owned_master_set)
+        owned_artist_set = {
+            int(aid) for row in profile for aid in (row.get("artist_ids") or [])
+        }
+        _load_temp_tables(
+            conn,
+            artist_scores,
+            label_scores,
+            owned_release_set,
+            owned_master_set,
+            owned_artist_set,
+        )
         style_list = _profile_styles(conn, profile, config)
         min_style_matches = config.discover.min_style_match_count
         df = _query_all_electronic(

@@ -43,6 +43,7 @@ CREATE TABLE label (id INTEGER PRIMARY KEY, parent_id INTEGER);
 OWNED_LABEL = 200
 SUBLABEL = 201  # child of OWNED_LABEL — reached only via family expansion
 OTHER_LABEL = 300
+OWNED_ARTIST_LABEL = 400
 OWNED_MASTER = 50
 
 
@@ -82,7 +83,12 @@ def _build_db(path: Path) -> None:
     conn.executescript(_SCHEMA)
     conn.executemany(
         "INSERT INTO label VALUES (?, ?)",
-        [(OWNED_LABEL, None), (SUBLABEL, OWNED_LABEL), (OTHER_LABEL, None)],
+        [
+            (OWNED_LABEL, None),
+            (SUBLABEL, OWNED_LABEL),
+            (OTHER_LABEL, None),
+            (OWNED_ARTIST_LABEL, None),
+        ],
     )
     owned = dict(label=OWNED_LABEL, styles=["Techno", "Minimal"])
 
@@ -97,9 +103,14 @@ def _build_db(path: Path) -> None:
     _add_release(conn, 15, fmt=("CD", "Album"), **owned)  # not vinyl
     _add_release(conn, 16, styles=["Techno", "Minimal", "A", "B", "C", "D"])  # tag spam
     _add_release(conn, 17, genre="Rock", **owned)  # wrong genre
+    # Owned artist on a label of its own, so it doesn't make another
+    # fixture label an affinity label via artist→label expansion.
+    _add_release(conn, 18, label=OWNED_ARTIST_LABEL, artist=(100, "Owned"), styles=["Techno"])
     _add_release(conn, 20, label=SUBLABEL, styles=["House"])  # sublabel of owned
     _add_release(conn, 30, styles=["Tech House"], country="Italy", released="1999-05-01")
     _add_release(conn, 31, styles=["House"], country="Italy", released="2010-05-01")
+    _add_release(conn, 32, styles=["House"], country="Italy", released="1998-05-01")
+    _add_release(conn, 33, styles=["House"], country="Italy", released="1997-05-01")
     conn.commit()
     conn.close()
 
@@ -107,17 +118,11 @@ def _build_db(path: Path) -> None:
 def _config(tmp_path: Path) -> AppConfig:
     paths = PathsConfig(
         data_root=tmp_path,
-        csv_dir=tmp_path / "csv",
         db_path=tmp_path / "db.sqlite",
-        labels_xml=tmp_path / "labels.xml",
-        catalog_dir=tmp_path / "catalog",
-        label_data_file=tmp_path / "label_data.json",
-        label_family_file=tmp_path / "label_family.json",
         embeddings_dir=tmp_path / "embeddings",
         collection_embeddings=tmp_path / "c.npz",
         candidate_embeddings_cache=tmp_path / "cache.npz",
         effnet_model=tmp_path / "m.pb",
-        top10_file=tmp_path / "exports" / "top10.csv",
         exports_dir=tmp_path / "exports",
         profile_dir=tmp_path / "profile",
         profile_releases=tmp_path / "profile" / "releases.json",
@@ -207,12 +212,86 @@ def test_label_family_expansion_reaches_sublabels(config: AppConfig) -> None:
     )
 
 
-def test_preference_bucket_ranks_by_criteria_matched(config: AppConfig) -> None:
-    prefs = UserPreferences(preferred_countries=["Italy"], year_from=1995, year_to=2000)
-    df = _run(config, prefs)
+_ITALY_90S = UserPreferences(preferred_countries=["Italy"], year_from=1995, year_to=2000)
+_ITALY_90S_TO_2008 = UserPreferences(
+    preferred_countries=["Italy"], year_from=1995, year_to=2008
+)
+
+
+def test_preference_bucket_orders_full_matches_first(config: AppConfig) -> None:
+    df = _run(config, _ITALY_90S)
     pref = df[df["bucket"] == "preference"]
-    assert list(pref.index) == [30, 31]  # Italy+1999 (2) outranks Italy+2010 (1)
-    assert list(pref["preference_match_count"]) == [2, 1]
+    # Italy+90s (2 criteria) first, then Italy only (1).
+    assert list(pref["preference_match_count"]) == [2, 2, 2, 1]
+    assert set(pref.index[:3]) == {30, 32, 33}
+    assert pref.index[3] == 31
+
+
+def test_partial_matches_get_slots_when_full_matches_could_fill_them(
+    config: AppConfig,
+) -> None:
+    """Three full matches exist but only 3 preference slots: a strict
+    match-count order would take all three; the tier split must leave room
+    for the partial match.
+    """
+    config.discover.candidate_pool_limit = 9  # -> 3 preference slots
+    config.discover.preference_full_match_share = 0.5
+    df = _run(config, _ITALY_90S)
+    pref = df[df["bucket"] == "preference"]
+    assert list(pref["preference_match_count"]) == [2, 2, 1]
+    assert set(pref.index[:2]) <= {30, 32, 33}
+    assert pref.index[2] == 31
+
+
+def test_full_match_share_of_one_restores_strict_order(config: AppConfig) -> None:
+    config.discover.candidate_pool_limit = 9
+    config.discover.preference_full_match_share = 1.0
+    df = _run(config, _ITALY_90S)
+    pref = df[df["bucket"] == "preference"]
+    assert set(pref.index) == {30, 32, 33}
+
+
+def _add_year_skewed_releases(config: AppConfig, *, first_id: int, **kwargs) -> None:
+    """Ten releases from the newest year plus one from each of ten older
+    years — the shape where a newest-first tiebreak returns only the newest.
+    """
+    conn = sqlite3.connect(config.paths.db_path)
+    years = [2008] * 10 + list(range(1995, 2005))
+    for offset, year in enumerate(years):
+        _add_release(conn, first_id + offset, released=f"{year}-06-01", **kwargs)
+    conn.commit()
+    conn.close()
+
+
+def _years(df: pd.DataFrame) -> list[int]:
+    return [int(str(r)[:4]) for r in df["released"]]
+
+
+def test_preference_picks_spread_across_the_year_range(config: AppConfig) -> None:
+    _add_year_skewed_releases(config, first_id=500, styles=["House"], country="Italy")
+    config.discover.candidate_pool_limit = 30  # -> 10 preference slots
+    df = _run(config, _ITALY_90S_TO_2008)
+    years = _years(df[df["bucket"] == "preference"])
+    assert len(years) == 10
+    assert years.count(2008) < 10, "newest year must not take every slot"
+    assert len(set(years)) >= 4
+
+
+def test_discovery_picks_spread_across_years(config: AppConfig) -> None:
+    _add_year_skewed_releases(config, first_id=600, styles=["Techno", "Minimal"])
+    config.discover.candidate_pool_limit = 20  # -> 10 discovery slots
+    df = _run(config)
+    years = _years(df[df["bucket"] == "discovery"])
+    assert len(years) == 10
+    assert years.count(2008) < 10
+    assert len(set(years)) >= 4
+
+
+def test_ordering_is_deterministic(config: AppConfig) -> None:
+    _add_year_skewed_releases(config, first_id=500, styles=["House"], country="Italy")
+    config.discover.candidate_pool_limit = 30
+    first = list(_run(config, _ITALY_90S_TO_2008).index)
+    assert list(_run(config, _ITALY_90S_TO_2008).index) == first
 
 
 def test_no_preference_bucket_without_wizard_input(config: AppConfig) -> None:
@@ -231,3 +310,32 @@ def test_preference_criteria_binds_params_in_condition_order() -> None:
     assert len(conditions) == 3
     assert params == ["Dub Techno", "Italy", "Germany", 1995, 2000]
     assert sum(c.count("?") for c in conditions) == len(params)
+
+
+def test_owned_artists_excluded_in_sql(config: AppConfig) -> None:
+    """Release 18 credits an artist you own, so it never takes a pool slot."""
+    assert 18 not in _run(config).index
+
+
+def test_owned_artists_kept_when_exclusion_disabled(config: AppConfig) -> None:
+    config.score.exclude_owned_artists = False
+    df = _run(config)
+    assert 18 in df.index
+    # Owned artist's own affinity counts once their releases are allowed.
+    assert df.loc[18, "affinity_score"] > 0
+
+
+def test_affinity_bucket_needs_a_real_artist_or_label_link(config: AppConfig) -> None:
+    """With pool room to spare, zero-affinity releases must not be padded in
+    as "affinity" rows.
+    """
+    df = _run(config)
+    affinity = df[df["bucket"] == "affinity"]
+    assert (affinity["affinity_score"] > 0).all()
+    assert 16 not in df.index  # no link, and too many styles for discovery
+    assert 31 not in df.index  # no link, no style match, no preferences
+
+
+def test_release_ids_stay_integers_without_preferences(config: AppConfig) -> None:
+    discover_candidates(config, force=True, user_prefs=None)
+    assert pd.read_csv(config.paths.candidates_file)["release_id"].dtype == "int64"

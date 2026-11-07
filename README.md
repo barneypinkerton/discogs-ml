@@ -68,7 +68,7 @@ Once the dumps are in place, the vendored [`discogs-xml2db`](https://github.com/
    sqlite3 ~/DiscogsData/db/discogs.sqlite < sqlite/sql/CreateIndexes.sql
    ```
 
-This runs outside `main.py` — `build_labels`, `discover`, and `score` all read from the resulting `discogs.sqlite` (~60GB with indexes for the full catalog).
+This runs outside `main.py` — `discover` and `score` both read from the resulting `discogs.sqlite` (~60GB with indexes for the full catalog).
 
 **Rough timing** (order-of-magnitude, not precisely benchmarked — varies with connection and hardware): downloading the dumps ~15 min–1 hr, XML→CSV multiple hours, CSV→SQLite another hour+. Budget an afternoon or let it run overnight — you only redo this when refreshing to a newer monthly dump.
 
@@ -99,7 +99,6 @@ It scans `.mp3/.wav/.flac/.aiff/.m4a` files, runs EffNet on each track (mean-poo
 
 | Stage | Output | Description | Rough time |
 |-------|--------|-------------|------------|
-| `build_labels` | `catalog/label_family.json` | Builds label family graph from Discogs XML | Instant on cache hit; first-time parse produces ~180MB+~18GB of JSON, likely the slowest one-time step |
 | `sync_profile` | `profile/releases.json` | Fetches your collection + wantlist via Discogs API | Rate-limited (30 req/min default); a few minutes for a low-thousands collection+wantlist |
 | `discover` | `exports/candidates.csv` | SQL candidate pool: artist/label affinity, style-matched discovery, and (with the wizard) an explicit preference bucket — 50k rows total, vinyl only, no compilations | **Measured ~2 min** on a ~60GB catalog |
 | `score` | `exports/recommendations.csv` | Filters the pool and fills each bucket's quota under shared artist/label caps, writing the top 100 (`score.top_n_export`) | Not re-benchmarked since it went API-free; local SQLite + pandas only, so fast relative to the stages either side |
@@ -111,7 +110,7 @@ It scans `.mp3/.wav/.flac/.aiff/.m4a` files, runs EffNet on each track (mean-poo
 
 Hard caps on `have_count` and `want_count` (≤600 each by default — toggleable, see Configuration below) keep results underground. These now apply in `audio_rank`, at the final pick, so only the handful of releases actually in contention get looked up.
 
-**Audio ranking** (`audio_rank`) fetches every YouTube video linked on each Discogs release page (up to 6 per release), downloads the full audio in parallel, runs Essentia EffNet to produce a 1280-d embedding per track, mean-pools across all tracks on the release, then ranks the whole top-100 pool purely by cosine similarity to your collection/vibe-profile centroid (`audio.audio_weight` defaults to 1.0 — metadata score has no say in the final ranking). It then walks down that ranked list fetching community have/want counts, skipping anything above the caps, until `top_n_final` releases pass.
+**Audio ranking** (`audio_rank`) fetches every YouTube video linked on each Discogs release page (up to 6 per release), downloads the full audio in parallel, runs Essentia EffNet to produce a 1280-d embedding per track, mean-pools across all tracks on the release, then ranks the whole top-100 pool purely by cosine similarity to your collection/vibe-profile centroid — metadata scores have no say in the final ranking. It then walks down that ranked list fetching community have/want counts, skipping anything above the caps, until `top_n_final` releases pass.
 
 #### Running it
 
@@ -126,7 +125,6 @@ python3 main.py --through score
 python3 main.py audio_rank
 
 # Or stage by stage
-python3 main.py build_labels
 python3 main.py sync_profile
 python3 main.py discover
 python3 main.py score
@@ -139,9 +137,9 @@ Any command that runs a stage (`--through` or a bare stage name) asks first, wor
 Set up genre/country/year preferences and/or an audio vibe profile interactively? [y/N]:
 ```
 
-Style/country/year questions only appear when `discover` or `score` is in the run; the vibe-profile question only when `audio_rank` is. `y` launches a wizard to pick styles/countries/years to focus on beyond what's already in your collection — learned collection/wantlist affinities always apply regardless. `n`/Enter skips straight through using pure collection-derived affinities. Two flags bypass the question for scripting: `--interactive` (skip straight to the wizard) and `--no-interactive` (skip straight past it, collection-only) — and it's auto-skipped whenever stdin isn't a TTY (cron, CI, piped input), so scripted runs never hang.
+Style/country/year questions only appear when `discover` is in the run; the vibe-profile question only when `audio_rank` is. `y` launches a wizard to pick styles/countries/years to focus on beyond what's already in your collection — learned collection/wantlist affinities always apply regardless. `n`/Enter skips straight through using pure collection-derived affinities. Two flags bypass the question for scripting: `--interactive` (skip straight to the wizard) and `--no-interactive` (skip straight past it, collection-only) — and it's auto-skipped whenever stdin isn't a TTY (cron, CI, piped input), so scripted runs never hang.
 
-Wizard picks get their own **preference bucket** in `discover`: releases matching any of your chosen styles, countries, or years, ranked by how many of those criteria they match. It sits alongside the affinity and discovery buckets with its own quota rather than overriding them — with preferences set, the three split the pool evenly three ways — so explicit picks *add* representation for things your collection doesn't already point at instead of becoming the whole run. The `score` stage no longer applies a separate preference boost; the bucket quota is the mechanism. Since preferences are only chosen interactively (nothing is saved), and `discover`/`score` cache their output, both are auto-forced to regenerate whenever the wizard sets preferences — otherwise a fresh pick would silently have no effect on cached output. Use plain `--force` to rebuild any stage's cache regardless (e.g. after updating your collection: `sync_profile --force`).
+Wizard picks get their own **preference bucket** in `discover`: releases matching any of your chosen styles, countries, or years, grouped by how many of those criteria they match. Full matches fill the bucket first; partial matches only fill in if full matches run out (set by `discover.preference_full_match_share`, default `1.0`). It sits alongside the affinity and discovery buckets with its own quota rather than overriding them — with preferences set, the three split the pool evenly three ways — so explicit picks *add* representation for things your collection doesn't already point at instead of becoming the whole run. Since preferences are only chosen interactively (nothing is saved), and `discover`/`score` cache their output, both are auto-forced to regenerate whenever the wizard sets preferences — otherwise a fresh pick would silently have no effect on cached output. Use plain `--force` to rebuild any stage's cache regardless (e.g. after updating your collection: `sync_profile --force`).
 
 #### Output: `top10/top10_vN.csv`
 
@@ -158,7 +156,6 @@ Wizard picks get their own **preference bucket** in `discover`: releases matchin
 | `style_match_count` | How many of your styles the release matches (discovery bucket only; 0 elsewhere) |
 | `preference_match_count` | How many wizard criteria the release matches (preference bucket only) |
 | `audio_sim` | Cosine similarity to collection centroid (0–1) |
-| `audio_blend_score` | Blended rank score (`audio_weight * audio_sim + (1 - audio_weight) * norm_affinity_score`; pure `audio_sim` at the default `audio_weight` of 1.0) |
 | `have_count` / `want_count` | Community stats (master-level where available) |
 | `image_url` | Release cover art |
 | `discogs_url` | Direct link to the release |
@@ -175,7 +172,6 @@ Every tunable lives in `config/default.yaml` — override via environment variab
 | `audio.cookies_from_browser` | `chrome` | Browser to pull logged-in YouTube cookies from. Effectively required — see Requirements above. |
 | `discover.candidate_pool_limit` | 50000 | Total candidate pool size. Higher = broader pool, slower `discover`. |
 | `discover.genre` | Electronic | Hard filter on every candidate query — the entire catalog scope. |
-| `audio.audio_weight` | 1.0 | Blend between audio similarity and metadata score. Default is pure audio — metadata score has no say in the final ranking. |
 | `audio.top_n_final` | 20 | Rows in the final `top10_vN.csv`. |
 
 Full reference for every other setting (decay rates, pool-bucket fractions, style-match thresholds, rate limits, etc.), with what raising or lowering each one does: **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.

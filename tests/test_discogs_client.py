@@ -87,3 +87,38 @@ def test_get_does_not_retry_client_errors(monkeypatch: pytest.MonkeyPatch, statu
 
     assert exc_info.value.status_code == status
     assert calls["n"] == 1
+
+
+def test_response_cache_dedupes_parameterless_gets(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(discogs_client_module.time, "sleep", lambda _s: None)
+    client = DiscogsClient(DiscogsApiConfig(user_token="x", username="y"), cache_responses=True)
+    calls = {"n": 0}
+
+    def fake_get(*_args, **_kwargs):
+        calls["n"] += 1
+        return _FakeResponse(200, {"id": 1})
+
+    monkeypatch.setattr(discogs_client_module.requests, "get", fake_get)
+
+    client.get("https://api.discogs.com/releases/1")
+    client.get("https://api.discogs.com/releases/1")
+    assert calls["n"] == 1
+    # Paginated (parameterised) requests are never cached.
+    client.get("https://api.discogs.com/x", {"page": 1})
+    client.get("https://api.discogs.com/x", {"page": 1})
+    assert calls["n"] == 3
+
+
+def test_response_cache_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch)
+    calls = {"n": 0}
+
+    def fake_get(*_args, **_kwargs):
+        calls["n"] += 1
+        return _FakeResponse(200, {})
+
+    monkeypatch.setattr(discogs_client_module.requests, "get", fake_get)
+
+    client.get("https://api.discogs.com/releases/1")
+    client.get("https://api.discogs.com/releases/1")
+    assert calls["n"] == 2

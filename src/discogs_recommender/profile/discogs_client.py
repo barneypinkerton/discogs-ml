@@ -35,13 +35,18 @@ class DiscogsClientError(RuntimeError):
 
 
 class DiscogsClient:
-    def __init__(self, config: DiscogsApiConfig) -> None:
+    def __init__(self, config: DiscogsApiConfig, *, cache_responses: bool = False) -> None:
+        """*cache_responses* memoises successful parameterless GETs for this
+        client's lifetime, so one run never fetches the same release twice.
+        Off by default: paginated or long-lived callers want fresh data.
+        """
         if not config.user_token or not config.username:
             raise ValueError(
                 "DISCOGS_USER_TOKEN and DISCOGS_USERNAME must be set in .env"
             )
         self.config = config
         self.last_paginate_truncated = False
+        self._cache: dict[str, dict] | None = {} if cache_responses else None
         self._sleep_s = 60.0 / max(config.requests_per_min, 1)
         self._ua = (
             f"DiscogsRecommender/0.1 (+https://www.discogs.com/user/{config.username})"
@@ -61,7 +66,15 @@ class DiscogsClient:
         return min(cap, base * (1.9 ** (attempt - 1))) + random.uniform(0, 0.9)
 
     def get(self, url: str, params: dict[str, Any] | None = None, *, what: str = "api") -> dict:
-        params = params or {}
+        use_cache = self._cache is not None and not params
+        if use_cache and url in self._cache:
+            return self._cache[url]
+        data = self._get_uncached(url, params or {}, what=what)
+        if use_cache:
+            self._cache[url] = data
+        return data
+
+    def _get_uncached(self, url: str, params: dict[str, Any], *, what: str) -> dict:
         for attempt in range(1, self.config.max_retries + 1):
             try:
                 time.sleep(self._sleep_s)

@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 
 from discogs_recommender.audio.rank import run_audio_rank
-from discogs_recommender.catalog.label_graph import build_label_graph
 from discogs_recommender.config import AppConfig
 from discogs_recommender.profile.sync import sync_profile
 from discogs_recommender.recommend.discover import discover_candidates
@@ -15,14 +14,11 @@ from discogs_recommender.ui.preferences import UserPreferences
 logger = logging.getLogger(__name__)
 
 STAGES: list[str] = [
-    "build_labels",
     "sync_profile",
     "discover",
     "score",
     "audio_rank",
 ]
-
-STAGE_ORDER = STAGES
 
 
 def list_stages() -> list[str]:
@@ -39,9 +35,7 @@ def run_stage(
     if name not in STAGES:
         raise KeyError(f"Unknown stage: {name}. Choose from: {', '.join(STAGES)}")
     logger.info("Running stage: %s", name)
-    if name == "build_labels":
-        build_label_graph(config, force=force)
-    elif name == "sync_profile":
+    if name == "sync_profile":
         sync_profile(config, force=force)
     elif name == "discover":
         discover_candidates(config, force=force, user_prefs=user_prefs)

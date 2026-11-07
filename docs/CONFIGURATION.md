@@ -1,6 +1,6 @@
 # Configuration reference
 
-Every tunable lives in `config/default.yaml` — override via environment variable or a custom YAML passed with `--config`. `paths:` just says where files live, so it's skipped below — everything here changes what gets recommended or how long a run takes.
+Every tunable lives in `config/default.yaml` — override via environment variable or a custom YAML passed with `--config`. `paths:` just says where files live, so it's skipped below — everything here changes what gets recommended or how long a run takes. Any key you leave out falls back to the default shown here; an unrecognised key (e.g. a typo) is logged as a warning and ignored.
 
 **Discogs API** (`discogs:`)
 
@@ -29,6 +29,7 @@ Every tunable lives in `config/default.yaml` — override via environment variab
 | `top_artists_for_expansion` / `top_labels_for_expansion` | 10000 / 1500 | Caps how many of your top-scoring artists/labels seed the cross-expansion query above. Lower = faster query but fewer discovered labels/artists (in practice, far above what a typical collection needs, so effectively unbounded). |
 | `candidate_pool_limit` | 50000 | Total candidate rows pulled before filtering/selection, split across the buckets below. Higher = broader pool and better odds of surfacing something great, but a slower `discover` stage and more work for `score` to filter through. Compilations are excluded entirely — there is no compilation bucket. |
 | `discovery_pool_fraction` | 0.5 | Share of `candidate_pool_limit` given to the discovery bucket, which matches releases against the styles learned from your collection/wantlist; affinity takes the remainder. **Ignored when the wizard supplies preferences** — then affinity/discovery/preference split the pool evenly three ways. |
+| `preference_full_match_share` | 1.0 | Only matters when the wizard sets preferences. Share of the preference bucket reserved for releases matching *every* criterion you picked; below `1.0` the rest is split evenly across releases matching fewer (at `0.5` with three criteria: 50% / 25% / 25%). A level with too few releases passes its slots on, so at `1.0` partial matches still fill in once full matches run out. Lowering it is not currently recommended: in testing, partial matches were mostly noise — a 1-of-3 match can be an off-style record that matched on country alone. Applied in both `discover` (pool) and `score` (final picks). |
 | `min_style_match_count` | 2 | Minimum number of distinct matching styles a release needs to qualify for the discovery bucket. Higher = stricter, fewer but more relevant discovery candidates. Keep this at or below `max_release_styles` — your own records average ~2 styles, so a higher value structurally excludes focused records and admits only tag-heavy ones. |
 | `max_release_styles` | 5 | Skip releases tagged with more than this many styles in total. Discovery ranks by matched-style count, so without this cap a DJ mix tagged with 40+ styles outranks a focused 12" by sheer volume. Higher = more tag-heavy releases admitted. |
 | `vinyl_only` | true | Restrict every bucket to 12" vinyl and LPs. Besides matching what you actually buy, this is what keeps DJ mixes and compilations out — those are near-universally CD or digital. `false` = all formats. |
@@ -43,14 +44,13 @@ The `score` stage is purely local — it makes no Discogs API calls. It filters 
 |---------|---------|--------|
 | `max_per_artist` / `max_per_label` | 2 / 3 | Cap on slots per canonical artist/label (alias- and parent-aware), shared across all buckets. Lower = more diversity, fewer repeats from the same artist or label. |
 | `top_n_export` | 100 | Rows written to `recommendations.csv` — the pool handed to `audio_rank`. Every one gets downloaded and embedded, so this is the main lever on `audio_rank`'s runtime, not `score`'s. |
-| `exclude_owned_artists` | true | If true, drops any candidate crediting an artist already in your collection/wantlist. Labels are deliberately **never** excluded — owning a label is the signal that you want *more* from it, so a release on a label you own by an artist you don't is exactly what the affinity bucket is for. `false` = allows more "new record from an artist you own" recommendations. |
+| `exclude_owned_artists` | true | If true, drops any candidate crediting an artist already in your collection/wantlist. Labels are deliberately **never** excluded — owning a label is the signal that you want *more* from it, so a release on a label you own by an artist you don't is exactly what the affinity bucket is for. `false` = allows more "new record from an artist you own" recommendations. Applied in `discover`'s SQL, before the pool limits, so excluded releases never take up pool slots (`score` repeats it as a safety net). |
 
 **Audio ranking** (`audio:`)
 
 | Setting | Default | Effect |
 |---------|---------|--------|
-| `top_n_final` | 20 | Rows in the final `top10_vN.csv` — the top N of the `top_n_export` pool by `audio_blend_score`, no bucket quotas. |
-| `audio_weight` | 1.0 | Blend weight between normalized audio similarity and normalized metadata score in `audio_blend_score`. Default is pure audio (`1.0` — metadata score has zero influence); lower it toward e.g. `0.9` if you want metadata to break ties between similar-sounding tracks. |
+| `top_n_final` | 20 | Rows in the final `top10_vN.csv` — the top N of the `top_n_export` pool by `audio_sim`, no bucket quotas. |
 | `cache_audio` | true | If true, reuses already-downloaded `.wav` files and the YouTube URL cache instead of re-fetching. Turn off to force fresh downloads. |
 | `download_timeout_s` | 120 | Per-track `yt-dlp` download timeout. Lower = more tracks get skipped when downloads are slow. |
 | `max_videos_per_release` | 6 | Cap on YouTube videos fetched per release for embedding. Higher = better audio signal per release but slower/more downloads. |
@@ -59,9 +59,3 @@ The `score` stage is purely local — it makes no Discogs API calls. It filters 
 | `n_clusters` | 4 | K-means cluster count for your collection's audio profile. `1` = a single mean centroid (candidates ranked by similarity to one "average you"); higher = your collection is modeled as multiple taste clusters, more forgiving of stylistic diversity within your own taste. |
 | `max_have_count` / `max_want_count` | 600 / 600 | Applied during the final pick: `audio_rank` walks down the audio-ranked pool fetching community counts and skipping anything above these, until `top_n_final` releases pass — so only the handful of releases actually considered get looked up. Master-level counts are preferred over pressing-level ones. Raise these to let more mainstream/popular releases through; lower them to push results further underground. Releases whose counts can't be fetched are kept (unknown ≠ too popular). |
 | `cookies_from_browser` | `chrome` | Browser to pull real, logged-in YouTube cookies from (`chrome`, `safari`, `firefox`, etc.), passed to `yt-dlp --cookies-from-browser`. **Effectively required** — YouTube now blocks most anonymous download requests outright ("Sign in to confirm you're not a bot"), so without this, most tracks fail to download regardless of network/yt-dlp version. Empty string disables it (anonymous requests, expect a high failure rate). |
-
-**Label graph** (`label_graph:`)
-
-| Setting | Default | Effect |
-|---------|---------|--------|
-| `parse_progress_every` | 500000 | How often (in rows) `build_labels`' first-time XML parse logs progress. Purely cosmetic — no effect on output or speed. |

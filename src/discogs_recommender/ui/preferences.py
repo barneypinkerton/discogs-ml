@@ -1,4 +1,4 @@
-"""User-specified preferences that stack on top of learned profile affinities."""
+"""Wizard picks: the preference bucket's criteria and an optional vibe profile."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ class UserPreferences:
     preferred_countries: list[str] = field(default_factory=list)
     year_from: int | None = None
     year_to: int | None = None
-    boost_strength: float = 1.0
     vibe_profile_path: Path | None = None
 
     def is_empty(self) -> bool:

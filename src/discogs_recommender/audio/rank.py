@@ -72,11 +72,15 @@ def _max_cosine_similarity(emb: np.ndarray, centroids: np.ndarray) -> float:
     return float(np.max(sims))
 
 
-def _normalize_series(s: pd.Series) -> pd.Series:
-    lo, hi = s.min(), s.max()
-    if hi == lo:
-        return pd.Series(0.5, index=s.index)
-    return (s - lo) / (hi - lo)
+def _make_client(config: AppConfig) -> DiscogsClient | None:
+    """One response-caching client per run, shared by the video-URL and
+    have/want lookups so a release fetched for one is free for the other.
+    None when credentials are missing (callers degrade gracefully).
+    """
+    try:
+        return DiscogsClient(config.discogs, cache_responses=True)
+    except ValueError:
+        return None
 
 
 def _release_have_want(
@@ -124,7 +128,11 @@ def _release_have_want(
     return have, want, image_url
 
 
-def select_within_have_want_caps(ranked: pd.DataFrame, config: AppConfig) -> pd.DataFrame:
+def select_within_have_want_caps(
+    ranked: pd.DataFrame,
+    config: AppConfig,
+    client: DiscogsClient | None = None,
+) -> pd.DataFrame:
     """Walk down *ranked* fetching have/want, keeping rows within the caps.
 
     Only fetches as far down the ranked list as needed to fill top_n_final,
@@ -132,12 +140,11 @@ def select_within_have_want_caps(ranked: pd.DataFrame, config: AppConfig) -> pd.
     Releases whose counts can't be fetched are kept (unknown ≠ too popular).
     """
     ac = config.audio
-    try:
-        client = DiscogsClient(config.discogs)
-    except ValueError as exc:
+    client = client or _make_client(config)
+    if client is None:
         logger.warning(
-            "Skipping have/want caps (%s); taking the top %s by rank instead",
-            exc,
+            "Skipping have/want caps (DISCOGS_USER_TOKEN/DISCOGS_USERNAME not set); "
+            "taking the top %s by rank instead",
             ac.top_n_final,
         )
         return ranked.head(ac.top_n_final).reset_index(drop=True)
@@ -189,20 +196,25 @@ def audio_rank(
       1. Download audio for each release (yt-dlp from Discogs video URL).
       2. Compute EffNet embeddings.
       3. Score each candidate by cosine similarity to the collection centroid.
-      4. Blend with normalised metadata score and return top *top_n_final* rows.
+      4. Rank purely by that similarity and apply the have/want caps.
+
+    Metadata signals are deliberately not blended in: each bucket's signal is
+    on its own scale (and 0 outside its bucket), so blending would penalise
+    whole buckets rather than weaker records.
     """
     ac = config.audio
 
     release_ids = df["release_id"].astype(int).tolist()
+    client = _make_client(config)
 
     # Always fetch audio (skips download for already-cached files); ensures url_map is complete
-    audio_paths, url_map = fetch_and_download(release_ids, config)
+    audio_paths, url_map = fetch_and_download(release_ids, config, client=client)
 
     if not audio_paths:
         logger.warning(
             "No audio downloaded; falling back to pool order for top-%s", ac.top_n_final
         )
-        return select_within_have_want_caps(df, config)
+        return select_within_have_want_caps(df, config, client)
 
     # Load persisted embedding cache; only run EffNet on releases not yet cached
     cache_path = config.paths.candidate_embeddings_cache
@@ -226,7 +238,7 @@ def audio_rank(
             "No embeddings available for any candidate; falling back to pool order for top-%s",
             ac.top_n_final,
         )
-        return select_within_have_want_caps(df, config)
+        return select_within_have_want_caps(df, config, client)
 
     active_profile = profile_path or config.paths.collection_embeddings
     if profile_path:
@@ -254,17 +266,13 @@ def audio_rank(
         "Audio similarity computed for %s / %s releases", n_audio, len(df)
     )
 
-    meta_col = "affinity_score" if "affinity_score" in df.columns else "audio_sim"
-    norm_meta = _normalize_series(df[meta_col].fillna(0).astype(float))
-    norm_audio = _normalize_series(df["audio_sim"])
-    df["audio_blend_score"] = ac.audio_weight * norm_audio + (1.0 - ac.audio_weight) * norm_meta
-
-    # No bucket quotas here — with audio_weight this close to 1.0, the whole
-    # point is that the best-sounding tracks win regardless of which bucket
-    # they came from. Rank the whole pool by blend score, then walk down it
-    # applying the have/want caps until top_n_final releases pass.
-    ranked = df.sort_values("audio_blend_score", ascending=False).reset_index(drop=True)
-    top = select_within_have_want_caps(ranked, config)
+    # No bucket quotas here — the best-sounding records win regardless of
+    # which bucket they came from. Rank the whole pool by audio similarity
+    # (stable, so releases without audio keep score's order among
+    # themselves), then walk down it applying the have/want caps until
+    # top_n_final releases pass.
+    ranked = df.sort_values("audio_sim", ascending=False, kind="stable").reset_index(drop=True)
+    top = select_within_have_want_caps(ranked, config, client)
 
     # Add convenience URL columns
     top["discogs_url"] = top["release_id"].map(discogs_release_url)
@@ -272,11 +280,7 @@ def audio_rank(
         lambda rid: (url_map.get(int(rid)) or [""])[0]
     )
 
-    logger.info(
-        "Audio-refined top %s selected (audio_weight=%.2f)",
-        len(top),
-        ac.audio_weight,
-    )
+    logger.info("Audio-refined top %s selected", len(top))
     return top
 
 
@@ -363,7 +367,7 @@ def run_audio_rank(config: AppConfig, *, force: bool = False, profile_path: Path
         c for c in [
             "release_id", "bucket", "title", "artists", "labels", "styles",
             "country", "released", "affinity_score", "style_match_count", "preference_match_count",
-            "audio_sim", "audio_blend_score",
+            "audio_sim",
             "have_count", "want_count",
             "image_url", "discogs_url", "youtube_url",
         ]

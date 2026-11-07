@@ -15,7 +15,6 @@ recommendations.csv + local MP3 collection embeddings → exports/top10/top10_vN
 
 | Stage | Module | Output | Status |
 |-------|--------|--------|--------|
-| `build_labels` | `catalog/label_graph.py` | `catalog/label_data.json`, `catalog/label_family.json` | Done |
 | `sync_profile` | `profile/sync.py` | `profile/releases.json` | Done |
 | `discover` | `recommend/discover.py` | `exports/candidates.csv` | Done |
 | `score` | `recommend/score.py` | `exports/recommendations.csv` | Done |
@@ -29,7 +28,7 @@ recommendations.csv + local MP3 collection embeddings → exports/top10/top10_vN
 |--------|--------|----------------|
 | `affinity` | Artist/label affinity scores derived from your collection + wantlist (with label-family and cross-artist/label expansion) | `affinity_score` |
 | `discovery` | Releases matching the styles present in your collection/wantlist, with no artist/label link required | `style_match_count` |
-| `preference` | Wizard-supplied styles/countries/years — deliberately things your collection does *not* already point at | `preference_match_count` |
+| `preference` | Wizard-supplied styles/countries/years — deliberately things your collection does *not* already point at | `preference_match_count`, full matches first (`preference_full_match_share` can reserve slots for partial matches) |
 
 Signals are never blended into a single score. `score` fills each bucket's quota independently, sharing artist/label cap and master/work dedup state across all of them (`_CapTracker`), and backfills from other buckets if one underfills. `audio_rank` then ranks the whole pool by audio similarity with no bucket quotas.
 
@@ -38,7 +37,11 @@ Two ordering rules run in opposite directions and are easy to confuse:
 - **Attribution** (`discover`): a release qualifying for several buckets is assigned to the *narrowest* — preference, then discovery, then affinity.
 - **Selection** (`score`): buckets pick in *confidence* order — affinity, then discovery, then preference — so the collection-derived pick claims a contested cap slot.
 
+Within a bucket, ties on its ranking signal (common, since style-match counts and preference tiers take few distinct values) are broken by a fixed pseudo-random shuffle of release ids, not by release date — so picks spread across years in proportion to the catalogue, and identical inputs give identical picks.
+
 Compilations and non-vinyl formats are excluded at the SQL level in every bucket; there is no compilation bucket.
+
+Label-family expansion (parents, sublabels, siblings) reads `label.parent_id` straight from SQLite, so there is no separate label-graph build step.
 
 The Discogs dump → SQLite ETL (`export_csv` / `load_sqlite`) is not implemented in this repo — it's handled by the vendored `vendor/discogs-xml2db` tool, run separately per the dump-import instructions in that submodule.
 
@@ -62,7 +65,6 @@ Outputs:
 
 ## Archive reference
 
-- Label graph: v12 `02.2_database_setup with label family creation.ipynb`
 - SQL discovery: v12 `03.3_candidate_scoring.ipynb`
 - API profile: v11 `discogs_ml_v11.ipynb`
 - Scoring formula: v11 `discogs_ml_v11.ipynb` (have/want + overknown penalty)
