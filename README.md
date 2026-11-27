@@ -176,7 +176,7 @@ launchctl kickstart gui/$(id -u)/com.discogs-ml.weekly   # run it now
 scripts/install_weekly.sh --uninstall
 ```
 
-It runs on your Mac (it needs the local catalog, EffNet and your browser's YouTube cookies). If the Mac is asleep at the scheduled time it runs on wake; it can't run while shut down. Grant Chrome's keychain prompt "Always Allow" once, or unattended downloads will stall. Logs go to `DiscogsData/logs/<date>/weekly.log`.
+It runs on your Mac (it needs the local catalog, EffNet and your browser's YouTube cookies). If the Mac is asleep at the scheduled time it runs on wake; it can't run while shut down. Grant Chrome's keychain prompt "Always Allow" once, or unattended downloads will stall. Logs go to `DiscogsData/logs/<date>/weekly.log`. It makes at most one list a week: if a review list less than 6 days old exists (say from a manual run), it skips; `FORCE=1 scripts/weekly_run.sh` overrides.
 
 #### Configuration
 

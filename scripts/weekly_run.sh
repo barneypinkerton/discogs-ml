@@ -22,6 +22,14 @@ notify() {  # title, message
   /usr/bin/osascript -e "display notification \"$2\" with title \"$1\" sound name \"Glass\"" >/dev/null 2>&1 || true
 }
 
+# One list a week: skip if a review list is less than 6 days old (e.g. a
+# manual run earlier in the week). FORCE=1 scripts/weekly_run.sh overrides.
+RECENT="$(find "$DATA_ROOT/exports/review" -name 'review_*.md' -mtime -6 2>/dev/null | head -1)"
+if [[ -n "$RECENT" && "${FORCE:-0}" != "1" ]]; then
+  echo "=== $(date): skipped, a review list from the last 6 days exists ($RECENT) ===" >>"$LOG"
+  exit 0
+fi
+
 echo "=== weekly run $(date) ===" >>"$LOG"
 # --force rebuilds every stage: sync_profile re-reads the wantlist (so keepers
 # drop out), discover/score draw a fresh pool. Saved preferences come from
