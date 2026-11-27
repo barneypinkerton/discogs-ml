@@ -15,7 +15,7 @@ import pandas as pd
 from discogs_recommender.config import AppConfig
 from discogs_recommender.profile.discogs_client import DiscogsClient
 from discogs_recommender.profile.owned import valid_master_id
-from discogs_recommender.audio.fetch import fetch_and_download
+from discogs_recommender.audio.fetch import delete_audio, fetch_and_download
 from discogs_recommender.audio.embed import (
     compute_candidate_embeddings,
     load_embedding_cache,
@@ -93,10 +93,16 @@ def _shrink_release_scores(
         noise = float(np.mean([within / counts[r] for r in means]))
         between = float(np.var(list(means.values()), ddof=1)) - noise
         k = _MAX_SHRINK_TRACKS if between <= 0 else min(within / between, _MAX_SHRINK_TRACKS)
-    shrunk = {
-        rid: (counts[rid] * means[rid] + k * prior) / (counts[rid] + k) for rid in means
+    return _apply_shrink(track_scores, k, prior), k, prior
+
+
+def _apply_shrink(
+    track_scores: dict[int, np.ndarray], k: float, prior: float
+) -> dict[int, float]:
+    return {
+        rid: (len(s) * float(s.mean()) + k * prior) / (len(s) + k)
+        for rid, s in track_scores.items()
     }
-    return shrunk, k, prior
 
 
 def _leave_one_out_scores(
@@ -286,16 +292,19 @@ def audio_rank(
     *,
     profile_path: Path | None = None,
 ) -> pd.DataFrame:
-    """Take the top-100 recommendations and return the top-N refined by audio.
+    """Take score's candidates and return the top-N refined by audio.
 
     Steps:
-      1. Download audio for each release (yt-dlp from Discogs video URL).
-      2. Compute EffNet embeddings.
-      3. Score each track against its nearest taste cluster and average the
+      1. Download up to max_videos_per_release tracks per release (yt-dlp).
+      2. Screen: embed the middle screen_excerpt_s seconds of each track and
+         shortlist the best confirm_top_n releases.
+      3. Confirm: embed the shortlist's full tracks, then delete the audio
+         (unless keep_audio).
+      4. Score each track against its nearest taste cluster and average the
          track scores per release, pulling releases with few tracks towards
          the run mean (see _shrink_release_scores); express it as a
          percentile of how your own tracks score.
-      4. Drop releases below audio.min_collection_percentile, rank the rest
+      5. Drop releases below audio.min_collection_percentile, rank the rest
          by score, and apply the have/want caps.
 
     Metadata signals are deliberately not blended in: each bucket's signal is
@@ -316,24 +325,41 @@ def audio_rank(
         )
         return select_within_have_want_caps(df, config, client)
 
-    # Load persisted embedding cache; only run EffNet on releases not yet cached
-    cache_path = config.paths.candidate_embeddings_cache
-    emb_cache = load_embedding_cache(cache_path)
-    to_embed = {rid: paths for rid, paths in audio_paths.items() if rid not in emb_cache}
+    full_path = config.paths.candidate_embeddings_cache
+    screen_path = config.paths.screen_cache_path()
+    full_cache = load_embedding_cache(full_path)
+    screen_cache = load_embedding_cache(screen_path)
 
+    # ── Stage 1: screen every candidate on short excerpts ──────────────────
+    # Embedding full tracks costs ~18 s per release, which is what limited
+    # audio scoring to 100 of ~49k candidates. A 30 s middle slice ranks
+    # releases almost the same way (rank agreement 0.93 on 403 releases) at
+    # a fraction of the cost, so it's used to pick a shortlist.
+    to_screen = {
+        rid: paths for rid, paths in audio_paths.items()
+        if rid not in full_cache and rid not in screen_cache
+    }
     logger.info(
-        "Embedding cache: %s hits, %s to embed (cache at %s)",
-        len(audio_paths) - len(to_embed), len(to_embed), cache_path,
+        "Screening %s releases with audio (%s already scored; embedding %s on %.0f s excerpts)",
+        len(audio_paths), len(audio_paths) - len(to_screen), len(to_screen), ac.screen_excerpt_s,
     )
+    if to_screen:
+        screen_cache.update(
+            compute_candidate_embeddings(
+                to_screen, config.paths.effnet_model, excerpt_s=ac.screen_excerpt_s
+            )
+        )
+        save_embedding_cache(screen_path, screen_cache)
 
-    if to_embed:
-        new_embeddings = compute_candidate_embeddings(to_embed, config.paths.effnet_model)
-        emb_cache.update(new_embeddings)
-        save_embedding_cache(cache_path, emb_cache)
-
-    embeddings = {rid: emb_cache[rid] for rid in release_ids if rid in emb_cache}
-
-    if not embeddings:
+    # A release already scored on full tracks is screened on those.
+    screened = {
+        rid: full_cache[rid] if rid in full_cache else screen_cache[rid]
+        for rid in release_ids
+        if rid in full_cache or rid in screen_cache
+    }
+    if not screened:
+        if not ac.keep_audio:
+            delete_audio(audio_paths)
         logger.warning(
             "No embeddings available for any candidate; falling back to pool order for top-%s",
             ac.top_n_final,
@@ -345,8 +371,7 @@ def audio_rank(
         logger.info("Using custom vibe profile: %s", profile_path)
     taste = _load_taste_profile(active_profile, n_clusters=ac.n_clusters)
 
-    # Verify dimension compatibility
-    sample = np.atleast_2d(next(iter(embeddings.values())))
+    sample = np.atleast_2d(next(iter(screened.values())))
     if sample.shape[1] != taste.centroids.shape[1]:
         raise ValueError(
             f"Embedding dimension mismatch: candidate={sample.shape[1]} "
@@ -354,19 +379,56 @@ def audio_rank(
             "Ensure you used the same EffNet model to build both."
         )
 
-    df = df.copy()
-    track_scores = {
-        int(rid): _track_scores(embeddings[int(rid)], taste.centroids)
-        for rid in df["release_id"]
-        if int(rid) in embeddings
+    screen_scores, _, _ = _shrink_release_scores(
+        {rid: _track_scores(e, taste.centroids) for rid, e in screened.items()}
+    )
+    shortlist = sorted(screen_scores, key=screen_scores.get, reverse=True)[: ac.confirm_top_n]
+
+    # ── Stage 2: confirm the shortlist on full tracks ──────────────────────
+    # The excerpt noise mostly reshuffles releases that are already good, so
+    # re-scoring the best few in full recovers full-track accuracy (it
+    # disagreed on the top 20 for 7 of 20 releases).
+    to_confirm = {
+        rid: audio_paths[rid] for rid in shortlist
+        if rid not in full_cache and rid in audio_paths
     }
-    shrunk, k, prior = _shrink_release_scores(track_scores) if track_scores else ({}, 0.0, 0.0)
-    if track_scores:
-        logger.info(
-            "Few-track releases pulled towards the run mean (%.3f) with a weight of "
-            "%.1f tracks",
-            prior, k,
+    logger.info(
+        "Shortlisted %s of %s screened releases; confirming %s on full tracks",
+        len(shortlist), len(screened), len(to_confirm),
+    )
+    if to_confirm:
+        full_cache.update(compute_candidate_embeddings(to_confirm, config.paths.effnet_model))
+        save_embedding_cache(full_path, full_cache)
+
+    if not ac.keep_audio:
+        freed = delete_audio(audio_paths)
+        logger.info("Deleted this run's audio (%.1f GB); embeddings are kept", freed / 1e9)
+
+    embeddings = {rid: full_cache[rid] for rid in shortlist if rid in full_cache}
+    if not embeddings:
+        logger.warning(
+            "No shortlisted release could be embedded in full; falling back to pool order for top-%s",
+            ac.top_n_final,
         )
+        return select_within_have_want_caps(df, config, client)
+
+    # Shrinkage is estimated over every release ever scored on full tracks:
+    # the shortlist alone is the best of the screen by construction, so its
+    # own mean would be a biased prior.
+    population = {rid: _track_scores(e, taste.centroids) for rid, e in full_cache.items()}
+    _, k, prior = _shrink_release_scores(population)
+    track_scores = {rid: population[rid] for rid in embeddings}
+    shrunk = _apply_shrink(track_scores, k, prior)
+    logger.info(
+        "Few-track releases pulled towards the mean of %s fully scored releases (%.3f) "
+        "with a weight of %.1f tracks",
+        len(population), prior, k,
+    )
+
+    df = df.copy()
+    if ac.min_collection_percentile > 0:
+        # Only the confirmed shortlist competes for the final list.
+        df = df[df["release_id"].astype(int).isin(set(shortlist))]
 
     def _pct(score: float) -> float:
         return round(_collection_percentile(score, taste.own_scores), 1)

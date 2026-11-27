@@ -175,3 +175,19 @@ def test_error_summary_groups_by_kind_not_video() -> None:
     a = fetch_module._error_kind("ERROR: [youtube] kW__1uBT4ug: Video unavailable. This video is private")
     b = fetch_module._error_kind("ERROR: [youtube] s9sEKXqn9vs: Video unavailable. This video is private")
     assert a == b == "ERROR: [youtube] Video unavailable. This video is private"
+
+
+def test_downloads_are_capped_per_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _fetch_config(tmp_path)
+    config.audio.max_videos_per_release = 3
+    urls = {1: [f"https://youtu.be/{i}" for i in range(6)]}  # an old cache entry with 6
+    monkeypatch.setattr(fetch_module, "fetch_video_urls", lambda ids, client, n: urls)
+    seen: list = []
+
+    def fake_download(rid, url, audio_dir, **kwargs):
+        seen.append(url)
+        return tmp_path / f"{rid}_{len(seen)}.wav", None, False
+
+    monkeypatch.setattr(fetch_module, "download_audio", fake_download)
+    fetch_module.fetch_and_download([1], config, client=object())
+    assert len(seen) == 3

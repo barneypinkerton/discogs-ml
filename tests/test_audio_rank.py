@@ -52,7 +52,7 @@ def _stub_no_embeddings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         lambda release_ids, cfg, client=None: ({1: [tmp_path / "1_t0.wav"]}, {1: ["https://youtu.be/x"]}),
     )
     monkeypatch.setattr(rank_module, "load_embedding_cache", lambda path: {})
-    monkeypatch.setattr(rank_module, "compute_candidate_embeddings", lambda to_embed, model: {})
+    monkeypatch.setattr(rank_module, "compute_candidate_embeddings", lambda to_embed, model, **kw: {})
     monkeypatch.setattr(rank_module, "save_embedding_cache", lambda path, cache: None)
 
 
@@ -247,7 +247,7 @@ def _audio_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, floor: float
         ),
     )
     monkeypatch.setattr(rank_module, "load_embedding_cache", lambda path: {})
-    monkeypatch.setattr(rank_module, "compute_candidate_embeddings", lambda to_embed, model: candidates)
+    monkeypatch.setattr(rank_module, "compute_candidate_embeddings", lambda to_embed, model, **kw: candidates)
     monkeypatch.setattr(rank_module, "save_embedding_cache", lambda path, cache: None)
     _stub_have_want(monkeypatch, {})
     return config
@@ -316,3 +316,86 @@ def test_review_list_lists_each_record_with_links(tmp_path: Path) -> None:
 def test_review_list_says_so_when_empty(tmp_path: Path) -> None:
     text = rank_module.write_review_list(pd.DataFrame(), tmp_path / "r.md").read_text()
     assert "Nothing cleared the audio floor" in text
+
+
+# ── B: two-stage screening ───────────────────────────────────────────────────
+
+def test_middle_excerpt() -> None:
+    from discogs_recommender.audio.embed import middle_excerpt
+
+    audio = np.arange(100, dtype=np.float32)
+    assert list(middle_excerpt(audio, 2, sample_rate=10)) == list(range(40, 60))
+    assert len(middle_excerpt(audio, 20, sample_rate=10)) == 100  # shorter than excerpt
+    assert len(middle_excerpt(audio, None)) == 100
+
+
+def _two_stage_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, keep_audio: bool):
+    """Releases 1-3 all sound like the collection on their excerpts, in that
+    order; on full tracks release 2 turns out to be the best."""
+    config = _minimal_config(tmp_path)
+    config.audio.n_clusters = 1
+    config.audio.top_n_final = 3
+    config.audio.confirm_top_n = 2
+    config.audio.min_collection_percentile = 0
+    config.audio.keep_audio = keep_audio
+    rng = np.random.default_rng(3)
+    own = np.column_stack([np.ones(40), rng.normal(0, 0.3, 40)]).astype(np.float32)
+    np.savez(config.paths.collection_embeddings, embeddings=own)
+
+    excerpt = {1: [[1.0, 0.0]], 2: [[1.0, 0.1]], 3: [[1.0, 0.5]]}
+    full = {1: [[1.0, 0.4]], 2: [[1.0, 0.0]], 3: [[1.0, 0.0]]}
+    audio_files = {}
+    for rid in excerpt:
+        f = tmp_path / f"{rid}_t0.wav"
+        f.write_bytes(b"x" * 10)
+        audio_files[rid] = [f]
+    calls: list = []
+
+    def fake_embed(to_embed, model, *, excerpt_s=None):
+        calls.append(("excerpt" if excerpt_s else "full", sorted(to_embed)))
+        src = excerpt if excerpt_s else full
+        return {rid: np.array(src[rid], dtype=np.float32) for rid in to_embed}
+
+    monkeypatch.setattr(rank_module, "fetch_and_download", lambda ids, cfg, client=None: (audio_files, {}))
+    monkeypatch.setattr(rank_module, "compute_candidate_embeddings", fake_embed)
+    _stub_have_want(monkeypatch, {})
+    return config, calls, audio_files
+
+
+def test_screening_confirms_only_the_shortlist_on_full_tracks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, calls, _ = _two_stage_fixture(tmp_path, monkeypatch, keep_audio=False)
+    pool = pd.DataFrame({"release_id": [1, 2, 3], "title": ["A", "B", "C"]})
+    out = rank_module.audio_rank(pool, config)
+
+    assert calls == [("excerpt", [1, 2, 3]), ("full", [1, 2])]  # 3 missed the shortlist
+    # Final order comes from the full-track scores, not the screen.
+    assert list(out["release_id"][:2]) == [2, 1]
+    assert pd.isna(out.loc[out.release_id == 3, "audio_score"]).all()
+
+
+def test_audio_is_deleted_after_embedding_unless_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool = pd.DataFrame({"release_id": [1, 2, 3], "title": ["A", "B", "C"]})
+    config, _, files = _two_stage_fixture(tmp_path, monkeypatch, keep_audio=False)
+    rank_module.audio_rank(pool, config)
+    assert not any(f.exists() for paths in files.values() for f in paths)
+
+    keep_dir = tmp_path / "keep"
+    keep_dir.mkdir()
+    config, _, files = _two_stage_fixture(keep_dir, monkeypatch, keep_audio=True)
+    rank_module.audio_rank(pool, config)
+    assert all(f.exists() for paths in files.values() for f in paths)
+
+
+def test_already_scored_releases_are_not_re_embedded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, calls, _ = _two_stage_fixture(tmp_path, monkeypatch, keep_audio=True)
+    pool = pd.DataFrame({"release_id": [1, 2, 3], "title": ["A", "B", "C"]})
+    rank_module.audio_rank(pool, config)
+    calls.clear()
+    rank_module.audio_rank(pool, config)  # caches on disk now hold everything needed
+    assert calls == []

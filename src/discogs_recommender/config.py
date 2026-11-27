@@ -43,6 +43,15 @@ class PathsConfig:
     candidates_file: Path
     recommendations_file: Path
     candidate_audio_dir: Path
+    # Excerpt (screening) embeddings, kept apart from full-track ones in
+    # candidate_embeddings_cache so the two are never mixed. Optional so
+    # hand-built configs (tests) needn't set it; see screen_cache_path().
+    candidate_screen_cache: Path | None = None
+
+    def screen_cache_path(self) -> Path:
+        return self.candidate_screen_cache or self.candidate_embeddings_cache.with_name(
+            "candidate_screen_cache.npz"
+        )
 
 
 # PathsConfig field -> (YAML key, default relative to data root, env override).
@@ -67,6 +76,9 @@ _PATH_DEFAULTS: dict[str, tuple[str, str, str | None]] = {
         "recommendations_file", "exports/recommendations.csv", None
     ),
     "candidate_audio_dir": ("candidate_audio_dir", "candidate_audio", None),
+    "candidate_screen_cache": (
+        "candidate_screen_cache", "embeddings/candidate_screen_cache.npz", None
+    ),
 }
 
 
@@ -74,7 +86,7 @@ _PATH_DEFAULTS: dict[str, tuple[str, str, str | None]] = {
 class DiscogsApiConfig:
     user_token: str
     username: str
-    requests_per_min: int = 30
+    requests_per_min: int = 55
     per_page: int = 50
     timeout_s: int = 40
     max_retries: int = 7
@@ -109,11 +121,14 @@ class AudioConfig:
     top_n_final: int = 20
     cache_audio: bool = True
     download_timeout_s: int = 120
-    max_videos_per_release: int = 6
-    download_workers: int = 4
+    max_videos_per_release: int = 3
+    download_workers: int = 8
     history_exclusion_runs: int = 0
     n_clusters: int = 4
     min_collection_percentile: float = 25.0
+    screen_excerpt_s: float = 30.0
+    confirm_top_n: int = 40
+    keep_audio: bool = False
     cookies_from_browser: str = ""
     auto_update_ytdlp: bool = True
     # have/want caps apply during the final pick, so only the handful of
@@ -126,7 +141,7 @@ class AudioConfig:
 class ScoreConfig:
     max_per_artist: int = 2
     max_per_label: int = 3
-    top_n_export: int = 100
+    top_n_export: int = 500
     exclude_owned_artists: bool = True
     exclude_previously_shown: bool = True
     skip_audio_scored: bool = True

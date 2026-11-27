@@ -13,7 +13,7 @@ paths:
   candidate_audio_dir: candidate_audio
 
 discogs:
-  requests_per_min: 30
+  requests_per_min: 55  # Discogs allows 60/min for authenticated requests; each new candidate needs one lookup for its video links
   per_page: 50
   timeout_s: 40
   max_retries: 7
@@ -41,7 +41,7 @@ discover:
 score:
   max_per_artist: 2
   max_per_label: 3
-  top_n_export: 100  # size of the pool handed to audio_rank for EffNet analysis (every one gets downloaded + embedded, so this drives audio_rank's runtime)
+  top_n_export: 500  # candidates handed to audio_rank. All are screened on 30s excerpts and the best confirm_top_n re-scored on full tracks, so this drives audio_rank's runtime (500 ≈ 45 min)
   exclude_owned_artists: true  # drop releases crediting an artist already in your collection/wantlist. Labels are never excluded — owning a label is the signal you want more from it.
   exclude_previously_shown: true  # never re-pick anything that appeared in an earlier final list (exports/top10/), so every weekly list is new
   skip_audio_scored: true  # skip releases already audio-scored in an earlier run: explore new candidates instead of re-downloading/re-judging old ones
@@ -50,11 +50,14 @@ audio:
   top_n_final: 10  # records per review list
   cache_audio: true
   download_timeout_s: 120
-  max_videos_per_release: 6
-  download_workers: 4
+  max_videos_per_release: 3  # tracks downloaded per release. Scoring on the first 3 ranks releases almost exactly like all 6 (rank agreement 0.98)
+  download_workers: 8  # parallel yt-dlp downloads; latency-bound, so 8 is ~1.8x faster than 4 with no throttling seen. Drop to 4 if YouTube starts refusing
   history_exclusion_runs: 0
   n_clusters: 4
   min_collection_percentile: 25  # a release must sound at least as much like your collection as your own 25th-percentile track to make the final list; fewer than top_n_final can pass. 0 = no floor (list always filled).
+  screen_excerpt_s: 30  # stage 1: score every candidate on the middle 30s of each track (~7x faster than full tracks; rank agreement 0.93)
+  confirm_top_n: 40  # stage 2: re-score this many of the best screened releases on their full tracks before the floor and final ranking
+  keep_audio: false  # delete downloaded audio once embedded; only embeddings are re-used (full WAVs are ~13 MB each)
   max_have_count: 600  # applied during the final pick — walks down the audio-ranked pool until top_n_final releases pass
   max_want_count: 600
   cookies_from_browser: chrome  # required — YouTube now blocks most anonymous yt-dlp requests ("Sign in to confirm you're not a bot"); set to your logged-in browser (chrome/safari/firefox/etc.), or "" to disable

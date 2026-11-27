@@ -34,24 +34,44 @@ def _load_essentia_model(model_path: Path):
     )
 
 
+_SAMPLE_RATE = 16000
+
+
+def middle_excerpt(audio: np.ndarray, seconds: float | None, sample_rate: int = _SAMPLE_RATE) -> np.ndarray:
+    """The middle *seconds* of *audio*, or all of it if shorter (or seconds is None).
+
+    The middle, not the start: intros and outros are often beatless or
+    mixed-in, and the excerpt test that validated screening used middles.
+    """
+    if not seconds:
+        return audio
+    n = int(seconds * sample_rate)
+    if len(audio) <= n:
+        return audio
+    start = (len(audio) - n) // 2
+    return audio[start : start + n]
+
+
 def embed_audio_file(
     audio_path: Path,
     model,
+    excerpt_s: float | None = None,
 ) -> np.ndarray | None:
     """Return mean-pooled EffNet embedding for *audio_path*, or None on error.
 
     The mean pool is over the temporal frames produced by the EffNet model for
-    a single audio file.
+    a single audio file. With *excerpt_s*, only the middle that many seconds
+    are embedded (fast screening; see audio.rank).
     """
     try:
         import essentia.standard as es  # type: ignore[import]
 
         loader = es.MonoLoader(
             filename=str(audio_path),
-            sampleRate=16000,
+            sampleRate=_SAMPLE_RATE,
             resampleQuality=4,
         )
-        audio = loader()
+        audio = middle_excerpt(loader(), excerpt_s)
         if len(audio) == 0:
             logger.warning("Empty audio loaded from %s", audio_path)
             return None
@@ -71,6 +91,8 @@ def embed_audio_file(
 def compute_candidate_embeddings(
     audio_paths: dict[int, list[Path]],
     model_path: Path,
+    *,
+    excerpt_s: float | None = None,
 ) -> dict[int, np.ndarray]:
     """Embed every downloaded track of each release, keeping tracks separate.
 
@@ -91,7 +113,7 @@ def compute_candidate_embeddings(
     for rid, paths in audio_paths.items():
         track_embeddings: list[np.ndarray] = []
         for path in paths:
-            emb = embed_audio_file(path, model)
+            emb = embed_audio_file(path, model, excerpt_s)
             if emb is not None:
                 track_embeddings.append(emb)
 

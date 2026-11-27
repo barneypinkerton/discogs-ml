@@ -341,3 +341,16 @@ def test_drop_already_seen_skips_shown_and_scored(tmp_path) -> None:
     assert list(_drop_already_seen(df, config)["release_id"]) == [2, 3]
     config.score.exclude_previously_shown = False
     assert list(_drop_already_seen(df, config)["release_id"]) == [1, 2, 3]
+
+
+def test_screened_only_releases_count_as_already_scored(tmp_path) -> None:
+    import numpy as np
+    from discogs_recommender.audio.embed import save_embedding_cache
+    from discogs_recommender.recommend.score import _drop_already_seen
+
+    config = _minimal_config()
+    config.paths.exports_dir = tmp_path / "exports"
+    config.paths.candidate_embeddings_cache = tmp_path / "full.npz"
+    save_embedding_cache(tmp_path / "candidate_screen_cache.npz", {5: np.ones((1, 4), dtype=np.float32)})
+    df = pd.DataFrame({"release_id": [5, 6]})
+    assert list(_drop_already_seen(df, config)["release_id"]) == [6]

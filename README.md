@@ -103,7 +103,7 @@ It scans `.mp3/.wav/.flac/.aiff/.m4a` files, runs EffNet on each track (mean-poo
 | `sync_profile` | `profile/releases.json` | Fetches your collection + wantlist via Discogs API | Rate-limited (30 req/min default); a few minutes for a low-thousands collection+wantlist |
 | `discover` | `exports/candidates.csv` | SQL candidate pool: artist/label affinity, style-matched discovery, and (with the wizard) an explicit preference bucket — 50k rows total, vinyl only, no compilations | **Measured ~2 min** on a ~60GB catalog |
 | `score` | `exports/recommendations.csv` | Filters the pool and fills each bucket's quota under shared artist/label caps, writing the top 100 (`score.top_n_export`) | Not re-benchmarked since it went API-free; local SQLite + pandas only, so fast relative to the stages either side |
-| `audio_rank` | `exports/top10/top10_vN.csv` | Downloads audio, computes EffNet embeddings, applies the have/want caps, returns the top 10 (`audio.top_n_final`) as a new versioned file each run | Not benchmarked; ~10–30+ min depending on network (up to `max_videos_per_release × top_n_final` downloads) |
+| `audio_rank` | `exports/top10/top10_vN.csv`, `exports/review/review_<date>.md` | Downloads audio, screens every candidate on 30 s excerpts, confirms the best 40 on full tracks, applies the audio floor and have/want caps, returns the top 10 (`audio.top_n_final`) | ~45 min at 500 candidates (estimate from measured stages: Discogs lookups ~9, downloads ~21, embedding ~15) |
 
 "Measured" = timed end-to-end on this project's real ~60GB catalog and collection; everything else is order-of-magnitude and will vary with your hardware/connection/collection size.
 
@@ -111,7 +111,7 @@ It scans `.mp3/.wav/.flac/.aiff/.m4a` files, runs EffNet on each track (mean-poo
 
 Hard caps on `have_count` and `want_count` (≤600 each by default — toggleable, see Configuration below) keep results underground. These now apply in `audio_rank`, at the final pick, so only the handful of releases actually in contention get looked up.
 
-**Audio ranking** (`audio_rank`) fetches every YouTube video linked on each Discogs release page (up to 6 per release), downloads the full audio in parallel, runs Essentia EffNet to produce a 1280-d embedding per track, scores each track by cosine similarity to its nearest taste cluster from your collection/vibe profile, and averages those track scores per release (scoring tracks separately means a release with six videos isn't favoured over one with a single video). Each score is also expressed as a percentile of how your *own* tracks score; releases below the 25th percentile (`audio.min_collection_percentile`) are dropped, so a weak run returns a shorter list rather than padding it. The rest are ranked purely by audio score — metadata scores have no say. It then walks down that ranked list fetching community have/want counts, skipping anything above the caps, until `top_n_final` releases pass.
+**Audio ranking** (`audio_rank`) runs in two stages. It downloads up to 3 YouTube tracks linked on each candidate's Discogs page (8 in parallel), then **screens** every candidate by running Essentia EffNet on the middle 30 seconds of each track, and **confirms** the best 40 by re-running EffNet on their full tracks. Each track is scored by cosine similarity to its nearest taste cluster from your collection/vibe profile, and the track scores are averaged per release, with releases that have few tracks pulled slightly towards the overall average. Scores are expressed as a percentile of how your *own* tracks score; releases below the 25th percentile (`audio.min_collection_percentile`) are dropped, so a weak run returns a shorter list rather than padding it. The rest are ranked purely by audio score (metadata has no say), then it walks down the list fetching community have/want counts, skipping anything above the caps, until `top_n_final` releases pass. Downloaded audio is deleted afterwards; only embeddings are kept.
 
 #### Running it
 
@@ -185,7 +185,7 @@ Every tunable lives in `config/default.yaml` — override via environment variab
 | Setting | Default | Effect |
 |---------|---------|--------|
 | `audio.max_have_count` / `max_want_count` | 600 / 600 | Hard caps applied during the final pick — releases above these are skipped. Raise to allow more mainstream releases through; lower to push further underground. |
-| `score.top_n_export` | 100 | Rows in `recommendations.csv` — the pool handed to `audio_rank`. Every one gets downloaded and embedded, so this is the main lever on how long `audio_rank` takes. |
+| `score.top_n_export` | 500 | Candidates handed to `audio_rank`. Every one is downloaded and screened, so this is the main lever on how long `audio_rank` takes (500 ≈ 45 min) and on how much of the pool the audio step hears. |
 | `audio.cookies_from_browser` | `chrome` | Browser to pull logged-in YouTube cookies from. Effectively required — see Requirements above. |
 | `discover.candidate_pool_limit` | 50000 | Total candidate pool size. Higher = broader pool, slower `discover`. |
 | `discover.genre` | Electronic | Hard filter on every candidate query — the entire catalog scope. |

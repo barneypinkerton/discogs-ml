@@ -468,9 +468,11 @@ def _drop_already_seen(df: pd.DataFrame, config: AppConfig) -> pd.DataFrame:
     if sc.skip_audio_scored:
         from discogs_recommender.audio.embed import load_embedding_cache
 
+        # Screened-only releases count too: they were heard (on excerpts)
+        # and lost out, so re-picking them would just re-download them.
         seen["already audio-scored"] = set(
             load_embedding_cache(config.paths.candidate_embeddings_cache)
-        )
+        ) | set(load_embedding_cache(config.paths.screen_cache_path()))
     for reason, ids in seen.items():
         before = len(df)
         df = df[~df["release_id"].astype(int).isin(ids)].reset_index(drop=True)

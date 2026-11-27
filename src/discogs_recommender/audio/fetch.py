@@ -211,6 +211,23 @@ def download_audio(
     return None, error, False
 
 
+def delete_audio(audio_paths: dict[int, list[Path]]) -> int:
+    """Delete downloaded audio once it's embedded; returns bytes freed.
+
+    Only the embeddings are re-used, and full 16 kHz WAVs are ~13 MB each:
+    keeping them grew candidate_audio/ to 24 GB.
+    """
+    freed = 0
+    for paths in audio_paths.values():
+        for path in paths:
+            try:
+                freed += path.stat().st_size
+                path.unlink()
+            except FileNotFoundError:
+                continue
+    return freed
+
+
 def fetch_and_download(
     release_ids: list[int],
     config: AppConfig,
@@ -255,7 +272,10 @@ def fetch_and_download(
     else:
         logger.info("Video URLs loaded from cache for all %s releases", len(release_ids))
 
-    total_urls = sum(len(url_map.get(rid, [])) for rid in release_ids)
+    # The URL cache may hold more videos per release than we now download
+    # (older runs fetched up to 6), so cap here as well as at lookup time.
+    per_release = audio_cfg.max_videos_per_release
+    total_urls = sum(len(url_map.get(rid, [])[:per_release]) for rid in release_ids)
     releases_with_video = sum(1 for rid in release_ids if url_map.get(rid))
     logger.info(
         "Video URLs: %s tracks across %s / %s releases — downloading with %s workers …",
@@ -271,7 +291,7 @@ def fetch_and_download(
     with ThreadPoolExecutor(max_workers=audio_cfg.download_workers) as executor:
         futures: dict[Any, tuple[int, int]] = {}
         for rid in release_ids:
-            for i, url in enumerate(url_map.get(rid, [])):
+            for i, url in enumerate(url_map.get(rid, [])[:per_release]):
                 f = executor.submit(
                     download_audio, rid, url, audio_dir,
                     track_idx=i,
