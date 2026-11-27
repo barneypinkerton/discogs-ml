@@ -126,7 +126,8 @@ class AudioConfig:
     history_exclusion_runs: int = 0
     n_clusters: int = 4
     min_collection_percentile: float = 25.0
-    screen_excerpt_s: float = 30.0
+    screen_slice_positions: list[float] = field(default_factory=lambda: [0.2, 0.5, 0.8])
+    screen_slice_s: float = 20.0
     confirm_top_n: int = 40
     keep_audio: bool = False
     cookies_from_browser: str = ""
@@ -214,6 +215,7 @@ _COERCE = {
     "str": str,
     "bool": _to_bool,
     "list[str]": _to_str_list,
+    "list[float]": lambda v: [float(x) for x in (v if isinstance(v, (list, tuple)) else [v])],
     "int | None": _to_optional_int,
 }
 

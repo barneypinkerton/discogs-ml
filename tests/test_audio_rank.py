@@ -320,13 +320,24 @@ def test_review_list_says_so_when_empty(tmp_path: Path) -> None:
 
 # ── B: two-stage screening ───────────────────────────────────────────────────
 
-def test_middle_excerpt() -> None:
-    from discogs_recommender.audio.embed import middle_excerpt
+def test_excerpt_slices_joins_slices_spread_through_the_track() -> None:
+    from discogs_recommender.audio.embed import excerpt_slices
+
+    audio = np.arange(100, dtype=np.float32)  # 10 s at 10 Hz
+    out = excerpt_slices(audio, [0.2, 0.5, 0.8], 1, sample_rate=10)
+    assert list(out) == [*range(15, 25), *range(45, 55), *range(75, 85)]
+    # Slices near the edges stay inside the track.
+    edge = excerpt_slices(audio, [0.0, 1.0], 2, sample_rate=10)
+    assert list(edge) == [*range(0, 20), *range(80, 100)]
+
+
+def test_excerpt_slices_uses_whole_track_when_too_short_or_unset() -> None:
+    from discogs_recommender.audio.embed import excerpt_slices
 
     audio = np.arange(100, dtype=np.float32)
-    assert list(middle_excerpt(audio, 2, sample_rate=10)) == list(range(40, 60))
-    assert len(middle_excerpt(audio, 20, sample_rate=10)) == 100  # shorter than excerpt
-    assert len(middle_excerpt(audio, None)) == 100
+    assert len(excerpt_slices(audio, [0.2, 0.5, 0.8], 4, sample_rate=10)) == 100  # 3x4 s > 10 s
+    assert len(excerpt_slices(audio, None, 2)) == 100
+    assert len(excerpt_slices(audio, [0.5], None)) == 100
 
 
 def _two_stage_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, keep_audio: bool):
@@ -351,9 +362,9 @@ def _two_stage_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, keep_
         audio_files[rid] = [f]
     calls: list = []
 
-    def fake_embed(to_embed, model, *, excerpt_s=None):
-        calls.append(("excerpt" if excerpt_s else "full", sorted(to_embed)))
-        src = excerpt if excerpt_s else full
+    def fake_embed(to_embed, model, *, slice_centres=None, slice_s=None):
+        calls.append(("excerpt" if slice_s else "full", sorted(to_embed)))
+        src = excerpt if slice_s else full
         return {rid: np.array(src[rid], dtype=np.float32) for rid in to_embed}
 
     monkeypatch.setattr(rank_module, "fetch_and_download", lambda ids, cfg, client=None: (audio_files, {}))
@@ -399,3 +410,16 @@ def test_already_scored_releases_are_not_re_embedded(
     calls.clear()
     rank_module.audio_rank(pool, config)  # caches on disk now hold everything needed
     assert calls == []
+
+
+def test_review_lists_from_the_same_day_do_not_overwrite(tmp_path: Path) -> None:
+    from datetime import date as _date
+
+    day = _date(2026, 11, 27)
+    first = rank_module._next_review_path(tmp_path, day)
+    assert first.name == "review_2026-11-27.md"
+    first.write_text("morning")
+    second = rank_module._next_review_path(tmp_path, day)
+    assert second.name == "review_2026-11-27_2.md"
+    second.write_text("afternoon")
+    assert rank_module._next_review_path(tmp_path, day).name == "review_2026-11-27_3.md"

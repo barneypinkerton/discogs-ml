@@ -21,7 +21,6 @@ Prerequisites:
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -29,12 +28,13 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-_DATA_ROOT = Path(
-    os.environ.get("DISCOGS_DATA_ROOT", str(Path.home() / "DiscogsData"))
-).expanduser()
+from discogs_recommender.config import load_config
 
-DEFAULT_MODEL_PATH = _DATA_ROOT / "embeddings" / "discogs_artist_embeddings-effnet-bs64-1.pb"
-DEFAULT_SAVE_PATH = _DATA_ROOT / "embeddings" / "my_collection_embeddings.npz"
+# Same paths as the pipeline (config/default.yaml + .env), so the data root
+# set in .env is honoured; reading the env var directly here missed .env.
+_PATHS = load_config().paths
+DEFAULT_MODEL_PATH = _PATHS.effnet_model
+DEFAULT_SAVE_PATH = _PATHS.collection_embeddings
 
 
 def main() -> None:

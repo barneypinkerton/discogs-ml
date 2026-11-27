@@ -296,7 +296,8 @@ def audio_rank(
 
     Steps:
       1. Download up to max_videos_per_release tracks per release (yt-dlp).
-      2. Screen: embed the middle screen_excerpt_s seconds of each track and
+      2. Screen: embed screen_slice_s-second slices of each track at
+         screen_slice_positions (joined into one clip), and
          shortlist the best confirm_top_n releases.
       3. Confirm: embed the shortlist's full tracks, then delete the audio
          (unless keep_audio).
@@ -332,21 +333,26 @@ def audio_rank(
 
     # ── Stage 1: screen every candidate on short excerpts ──────────────────
     # Embedding full tracks costs ~18 s per release, which is what limited
-    # audio scoring to 100 of ~49k candidates. A 30 s middle slice ranks
-    # releases almost the same way (rank agreement 0.93 on 403 releases) at
-    # a fraction of the cost, so it's used to pick a shortlist.
+    # audio scoring to 100 of ~49k candidates. Three 20 s slices per track
+    # (20/50/80% through, joined into one clip) rank releases almost exactly
+    # like full tracks (rank agreement 0.990 on 100 releases) at ~2 s per
+    # release, so they're used to pick a shortlist.
     to_screen = {
         rid: paths for rid, paths in audio_paths.items()
         if rid not in full_cache and rid not in screen_cache
     }
     logger.info(
-        "Screening %s releases with audio (%s already scored; embedding %s on %.0f s excerpts)",
-        len(audio_paths), len(audio_paths) - len(to_screen), len(to_screen), ac.screen_excerpt_s,
+        "Screening %s releases with audio (%s already scored; embedding %s on %s x %.0f s slices per track)",
+        len(audio_paths), len(audio_paths) - len(to_screen), len(to_screen),
+        len(ac.screen_slice_positions), ac.screen_slice_s,
     )
     if to_screen:
         screen_cache.update(
             compute_candidate_embeddings(
-                to_screen, config.paths.effnet_model, excerpt_s=ac.screen_excerpt_s
+                to_screen,
+                config.paths.effnet_model,
+                slice_centres=ac.screen_slice_positions,
+                slice_s=ac.screen_slice_s,
             )
         )
         save_embedding_cache(screen_path, screen_cache)
@@ -551,6 +557,19 @@ def _as_text(value: object) -> str:
     return "" if value is None or (isinstance(value, float) and np.isnan(value)) else str(value)
 
 
+def _next_review_path(review_dir: Path, today: date | None = None) -> Path:
+    """review_<date>.md, or review_<date>_2.md, _3, ... if a list from today exists.
+
+    A second run on the same day (a manual run, an experiment) used to
+    overwrite the first day's list.
+    """
+    stem = f"review_{(today or date.today()):%Y-%m-%d}"
+    path, n = review_dir / f"{stem}.md", 2
+    while path.exists():
+        path, n = review_dir / f"{stem}_{n}.md", n + 1
+    return path
+
+
 def write_review_list(top: pd.DataFrame, path: Path, *, today: date | None = None) -> Path:
     """Write the run's picks as a Markdown listening list.
 
@@ -651,8 +670,6 @@ def run_audio_rank(config: AppConfig, *, force: bool = False, profile_path: Path
     ]
     top[export_cols].to_csv(out_path, index=False)
     logger.info("Wrote top %s audio-ranked recommendations to %s", len(top), out_path)
-    review = write_review_list(
-        top, config.paths.exports_dir / "review" / f"review_{date.today():%Y-%m-%d}.md"
-    )
+    review = write_review_list(top, _next_review_path(config.paths.exports_dir / "review"))
     logger.info("Wrote review list to %s", review)
     return out_path

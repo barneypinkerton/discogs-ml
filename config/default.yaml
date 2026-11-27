@@ -55,7 +55,8 @@ audio:
   history_exclusion_runs: 0
   n_clusters: 4
   min_collection_percentile: 25  # a release must sound at least as much like your collection as your own 25th-percentile track to make the final list; fewer than top_n_final can pass. 0 = no floor (list always filled).
-  screen_excerpt_s: 30  # stage 1: score every candidate on the middle 30s of each track (~7x faster than full tracks; rank agreement 0.93)
+  screen_slice_positions: [0.2, 0.5, 0.8]  # stage 1: score every candidate on slices this far through each track, joined into one clip. Spread slices beat one middle slice (a middle can be a breakdown): rank agreement with full tracks 0.990 vs 0.953
+  screen_slice_s: 20  # seconds per slice; 3x20 s fits one EffNet batch, so it costs the same (~2 s/release) as a single 30 s slice
   confirm_top_n: 40  # stage 2: re-score this many of the best screened releases on their full tracks before the floor and final ranking
   keep_audio: false  # delete downloaded audio once embedded; only embeddings are re-used (full WAVs are ~13 MB each)
   max_have_count: 600  # applied during the final pick — walks down the audio-ranked pool until top_n_final releases pass

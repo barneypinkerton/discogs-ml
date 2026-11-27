@@ -16,7 +16,6 @@ TODAY="$(date +%F)"
 LOG_DIR="$DATA_ROOT/logs/$TODAY"
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/weekly.log"
-REVIEW="$DATA_ROOT/exports/review/review_$TODAY.md"
 
 notify() {  # title, message
   /usr/bin/osascript -e "display notification \"$2\" with title \"$1\" sound name \"Glass\"" >/dev/null 2>&1 || true
@@ -31,13 +30,18 @@ if [[ -n "$RECENT" && "${FORCE:-0}" != "1" ]]; then
 fi
 
 echo "=== weekly run $(date) ===" >>"$LOG"
+LOG_START=$(wc -l <"$LOG")
 # --force rebuilds every stage: sync_profile re-reads the wantlist (so keepers
 # drop out), discover/score draw a fresh pool. Saved preferences come from
 # config/default.yaml since the run is non-interactive.
 "$PY" main.py --through audio_rank --force --no-interactive >>"$LOG" 2>&1
 status=$?
 
-if [[ $status -eq 0 && -f "$REVIEW" ]]; then
+# The list this run wrote (named review_<date>.md, or _2, _3 if one exists
+# from earlier today), read from this run's own log lines only.
+REVIEW="$(tail -n +"$((LOG_START + 1))" "$LOG" | sed -n 's/.*Wrote review list to //p' | tail -1)"
+
+if [[ $status -eq 0 && -n "$REVIEW" && -f "$REVIEW" ]]; then
   count=$(grep -c '^## ' "$REVIEW")
   notify "Discogs: $count new records to review" "Open $REVIEW"
 else

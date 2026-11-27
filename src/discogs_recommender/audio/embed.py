@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -37,31 +38,47 @@ def _load_essentia_model(model_path: Path):
 _SAMPLE_RATE = 16000
 
 
-def middle_excerpt(audio: np.ndarray, seconds: float | None, sample_rate: int = _SAMPLE_RATE) -> np.ndarray:
-    """The middle *seconds* of *audio*, or all of it if shorter (or seconds is None).
+def excerpt_slices(
+    audio: np.ndarray,
+    centres: Sequence[float] | None,
+    seconds: float | None,
+    sample_rate: int = _SAMPLE_RATE,
+) -> np.ndarray:
+    """Slices of *seconds* centred at each fraction in *centres*, joined into one clip.
 
-    The middle, not the start: intros and outros are often beatless or
-    mixed-in, and the excerpt test that validated screening used middles.
+    Several slices spread through a track (e.g. 20/50/80%) capture more of it
+    than one from the middle, which can land on a breakdown or a build-up:
+    measured against full-track scores on 100 releases, 3x20 s gave rank
+    agreement 0.990 vs 0.953 for one middle 30 s slice. They're joined so the
+    model runs once — EffNet-Discogs (bs64) costs about the same per call up
+    to ~64 s of audio, so 3 separate calls would triple the cost while the
+    joins themselves made no measurable difference.
+    Returns all of *audio* if *seconds* is unset or the track is too short to
+    hold the slices without overlapping.
     """
-    if not seconds:
+    if not seconds or not centres:
         return audio
     n = int(seconds * sample_rate)
-    if len(audio) <= n:
+    if len(audio) <= n * len(centres):
         return audio
-    start = (len(audio) - n) // 2
-    return audio[start : start + n]
+    parts = []
+    for c in centres:
+        start = min(max(int(len(audio) * c) - n // 2, 0), len(audio) - n)
+        parts.append(audio[start : start + n])
+    return np.concatenate(parts)
 
 
 def embed_audio_file(
     audio_path: Path,
     model,
-    excerpt_s: float | None = None,
+    slice_centres: Sequence[float] | None = None,
+    slice_s: float | None = None,
 ) -> np.ndarray | None:
     """Return mean-pooled EffNet embedding for *audio_path*, or None on error.
 
     The mean pool is over the temporal frames produced by the EffNet model for
-    a single audio file. With *excerpt_s*, only the middle that many seconds
-    are embedded (fast screening; see audio.rank).
+    a single audio file. With *slice_centres* and *slice_s*, only those slices
+    are embedded (fast screening; see excerpt_slices and audio.rank).
     """
     try:
         import essentia.standard as es  # type: ignore[import]
@@ -71,7 +88,7 @@ def embed_audio_file(
             sampleRate=_SAMPLE_RATE,
             resampleQuality=4,
         )
-        audio = middle_excerpt(loader(), excerpt_s)
+        audio = excerpt_slices(loader(), slice_centres, slice_s)
         if len(audio) == 0:
             logger.warning("Empty audio loaded from %s", audio_path)
             return None
@@ -92,7 +109,8 @@ def compute_candidate_embeddings(
     audio_paths: dict[int, list[Path]],
     model_path: Path,
     *,
-    excerpt_s: float | None = None,
+    slice_centres: Sequence[float] | None = None,
+    slice_s: float | None = None,
 ) -> dict[int, np.ndarray]:
     """Embed every downloaded track of each release, keeping tracks separate.
 
@@ -113,7 +131,7 @@ def compute_candidate_embeddings(
     for rid, paths in audio_paths.items():
         track_embeddings: list[np.ndarray] = []
         for path in paths:
-            emb = embed_audio_file(path, model, excerpt_s)
+            emb = embed_audio_file(path, model, slice_centres, slice_s)
             if emb is not None:
                 track_embeddings.append(emb)
 
