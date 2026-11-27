@@ -72,15 +72,14 @@ def compute_candidate_embeddings(
     audio_paths: dict[int, list[Path]],
     model_path: Path,
 ) -> dict[int, np.ndarray]:
-    """Compute a single embedding per release by averaging across all its tracks.
+    """Embed every downloaded track of each release, keeping tracks separate.
 
-    For each release, every downloaded track is embedded individually and the
-    results are mean-pooled into one release-level vector.  This means a record
-    with 3 consistently decent tracks will score similarly to one with 3 decent
-    tracks, whereas a record with 1 great track + 2 poor ones will score lower
-    than it would if only the great track were considered.
-
-    Returns a dict of release_id → embedding vector (1-D float32 array).
+    Returns release_id → (n_tracks, dim) float32 array, one row per track that
+    embedded successfully. Tracks are deliberately NOT averaged into one
+    vector here: averaging smooths out what's distinctive about each track and
+    pulls the result towards the centre of any taste profile, so a release
+    with six tracks on YouTube would outscore a one-track release that sounds
+    just as close. Scoring is done per track instead (see audio.rank).
     """
     if not audio_paths:
         return {}
@@ -97,7 +96,7 @@ def compute_candidate_embeddings(
                 track_embeddings.append(emb)
 
         if track_embeddings:
-            results[rid] = np.mean(track_embeddings, axis=0).astype(np.float32)
+            results[rid] = np.stack(track_embeddings).astype(np.float32)
             logger.debug(
                 "Release %s: %s / %s tracks embedded successfully",
                 rid,
@@ -117,32 +116,57 @@ def compute_candidate_embeddings(
     return results
 
 
-def load_embedding_cache(cache_path: Path) -> dict[int, np.ndarray]:
-    """Load cached candidate embeddings keyed by release_id.
+# Bumped when the cache layout changes. v1 stored one averaged vector per
+# release, which can't be split back into tracks, so a v1 cache is discarded
+# and rebuilt (from the downloaded audio, so no re-download is needed).
+_CACHE_FORMAT = "per_track_v2"
 
-    Returns an empty dict if the cache file doesn't exist yet.
+
+def load_embedding_cache(cache_path: Path) -> dict[int, np.ndarray]:
+    """Load cached per-track candidate embeddings keyed by release_id.
+
+    Returns release_id → (n_tracks, dim) array, or an empty dict if the cache
+    doesn't exist yet or is in an older layout.
     """
     if not cache_path.is_file():
         return {}
     try:
         data = np.load(cache_path)
-        ids = data["release_ids"].tolist()
+        if "format" not in data or str(data["format"]) != _CACHE_FORMAT:
+            logger.info(
+                "Embedding cache %s is in an older one-vector-per-release format; "
+                "re-embedding from the downloaded audio",
+                cache_path,
+            )
+            return {}
+        ids = data["release_ids"]
         embs = data["embeddings"]
-        return {int(rid): embs[i] for i, rid in enumerate(ids)}
+        out: dict[int, np.ndarray] = {}
+        for rid in np.unique(ids):
+            out[int(rid)] = embs[ids == rid]
+        return out
     except Exception as exc:
         logger.warning("Could not load embedding cache %s: %s — starting fresh", cache_path, exc)
         return {}
 
 
 def save_embedding_cache(cache_path: Path, embeddings: dict[int, np.ndarray]) -> None:
-    """Write the full embeddings dict to *cache_path* as an NPZ file."""
+    """Write per-track embeddings to *cache_path* as an NPZ file.
+
+    Stored flat: one row per track, with release_ids repeated per row.
+    """
     if not embeddings:
         return
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    ids = np.array(list(embeddings.keys()), dtype=np.int64)
-    embs = np.array(list(embeddings.values()), dtype=np.float32)
-    np.savez(cache_path, release_ids=ids, embeddings=embs)
-    logger.debug("Saved embedding cache: %s entries → %s", len(ids), cache_path)
+    ids = np.concatenate(
+        [np.full(len(tracks), rid, dtype=np.int64) for rid, tracks in embeddings.items()]
+    )
+    embs = np.concatenate([np.atleast_2d(t) for t in embeddings.values()]).astype(np.float32)
+    np.savez(cache_path, format=np.array(_CACHE_FORMAT), release_ids=ids, embeddings=embs)
+    logger.debug(
+        "Saved embedding cache: %s releases, %s tracks → %s",
+        len(embeddings), len(ids), cache_path,
+    )
 
 
 def build_vibe_profile(
@@ -155,7 +179,7 @@ def build_vibe_profile(
     """Embed every audio file in *music_dir* and save an NPZ taste profile.
 
     The saved file contains 'filenames', 'embeddings', and 'centroid' keys —
-    the same format expected by audio_rank's _load_profile_centroid.
+    the same format expected by audio_rank's _load_taste_profile.
 
     Prints progress directly (intended for interactive wizard use).
     """

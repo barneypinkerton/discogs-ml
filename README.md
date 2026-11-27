@@ -110,7 +110,7 @@ It scans `.mp3/.wav/.flac/.aiff/.m4a` files, runs EffNet on each track (mean-poo
 
 Hard caps on `have_count` and `want_count` (≤600 each by default — toggleable, see Configuration below) keep results underground. These now apply in `audio_rank`, at the final pick, so only the handful of releases actually in contention get looked up.
 
-**Audio ranking** (`audio_rank`) fetches every YouTube video linked on each Discogs release page (up to 6 per release), downloads the full audio in parallel, runs Essentia EffNet to produce a 1280-d embedding per track, mean-pools across all tracks on the release, then ranks the whole top-100 pool purely by cosine similarity to your collection/vibe-profile centroid — metadata scores have no say in the final ranking. It then walks down that ranked list fetching community have/want counts, skipping anything above the caps, until `top_n_final` releases pass.
+**Audio ranking** (`audio_rank`) fetches every YouTube video linked on each Discogs release page (up to 6 per release), downloads the full audio in parallel, runs Essentia EffNet to produce a 1280-d embedding per track, scores each track by cosine similarity to its nearest taste cluster from your collection/vibe profile, and averages those track scores per release (scoring tracks separately means a release with six videos isn't favoured over one with a single video). Each score is also expressed as a percentile of how your *own* tracks score; releases below the 25th percentile (`audio.min_collection_percentile`) are dropped, so a weak run returns a shorter list rather than padding it. The rest are ranked purely by audio score — metadata scores have no say. It then walks down that ranked list fetching community have/want counts, skipping anything above the caps, until `top_n_final` releases pass.
 
 #### Running it
 
@@ -155,7 +155,8 @@ Wizard picks get their own **preference bucket** in `discover`: releases matchin
 | `affinity_score` | Artist/label affinity from your collection (affinity bucket only; 0 elsewhere) |
 | `style_match_count` | How many of your styles the release matches (discovery bucket only; 0 elsewhere) |
 | `preference_match_count` | How many wizard criteria the release matches (preference bucket only) |
-| `audio_sim` | Cosine similarity to collection centroid (0–1) |
+| `audio_sim` | Average per-track cosine similarity to your nearest taste cluster |
+| `audio_percentile` | Share of your own tracks this release out-scores (0–100) — e.g. 80 = sounds more like your collection than 80% of your own tracks |
 | `have_count` / `want_count` | Community stats (master-level where available) |
 | `image_url` | Release cover art |
 | `discogs_url` | Direct link to the release |

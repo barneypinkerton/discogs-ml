@@ -113,6 +113,7 @@ class AudioConfig:
     download_workers: int = 4
     history_exclusion_runs: int = 0
     n_clusters: int = 4
+    min_collection_percentile: float = 25.0
     cookies_from_browser: str = ""
     # have/want caps apply during the final pick, so only the handful of
     # releases actually considered for the top N get looked up.

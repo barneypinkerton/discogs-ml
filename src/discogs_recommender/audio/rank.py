@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -23,13 +24,71 @@ from discogs_recommender.urls import discogs_release_url
 logger = logging.getLogger(__name__)
 
 
-def _load_profile_centroids(embeddings_path: Path, n_clusters: int = 1) -> np.ndarray:
-    """Return profile centroids as a (k, dim) float32 array.
+@dataclass
+class TasteProfile:
+    """Taste clusters from your own tracks, plus how your own tracks score.
 
-    When n_clusters=1 returns the mean centroid.
-    When n_clusters>1 runs K-means on the raw per-track embeddings so each
-    sub-genre cluster in the collection gets its own centroid. Candidates are
-    then scored against the nearest one (max cosine similarity).
+    *own_scores* (sorted ascending) is the yardstick that makes a candidate's
+    score meaningful: "sounds more like my collection than X% of my own
+    tracks" instead of a bare cosine whose baseline nobody knows.
+    """
+
+    centroids: np.ndarray  # (k, dim)
+    own_scores: np.ndarray  # (n_tracks,) sorted ascending
+
+
+def _unit(x: np.ndarray) -> np.ndarray:
+    norms = np.linalg.norm(x, axis=-1, keepdims=True)
+    return x / np.where(norms == 0, 1.0, norms)
+
+
+def _track_scores(tracks: np.ndarray, centroids: np.ndarray) -> np.ndarray:
+    """Cosine similarity of each track to its nearest taste cluster."""
+    return (_unit(np.atleast_2d(tracks)) @ _unit(centroids).T).max(axis=1)
+
+
+def _release_score(tracks: np.ndarray, centroids: np.ndarray) -> float:
+    """Score each track separately, then average the scores.
+
+    Not the score of the averaged embedding: averaging embeddings pulls them
+    towards the centre of the profile, so that version rises with the number
+    of tracks a release has on YouTube (measured on this collection: 0.74 for
+    one track vs 0.87 for six, the same records). Averaging per-track scores
+    keeps one-track and six-track releases on the same scale.
+    """
+    return float(_track_scores(tracks, centroids).mean())
+
+
+def _leave_one_out_scores(
+    embs: np.ndarray, labels: np.ndarray, centroids: np.ndarray
+) -> np.ndarray:
+    """Score each of your own tracks the way a candidate is scored, with the
+    track itself removed from its cluster's average (otherwise every track
+    partly matches itself and the yardstick is too generous, most of all for
+    small clusters). A track alone in its cluster is scored against the
+    other clusters only.
+    """
+    sims = _unit(embs) @ _unit(centroids).T  # (n, k)
+    sizes = np.bincount(labels, minlength=len(centroids)).astype(np.float32)
+    n_own = sizes[labels]
+    multi = n_own > 1
+    loo = np.zeros_like(embs)
+    loo[multi] = (
+        n_own[multi, None] * centroids[labels[multi]] - embs[multi]
+    ) / (n_own[multi, None] - 1)
+    own_sim = (_unit(embs) * _unit(loo)).sum(axis=1)
+    rows = np.arange(len(embs))
+    sims[rows, labels] = np.where(multi, own_sim, -np.inf)
+    scores = sims.max(axis=1)
+    return np.sort(scores[np.isfinite(scores)])
+
+
+def _load_taste_profile(embeddings_path: Path, n_clusters: int = 1) -> TasteProfile:
+    """Build taste clusters from per-track embeddings and score your own tracks.
+
+    n_clusters=1 is one overall centroid; more runs K-means so each corner of
+    the collection gets its own centroid, and every track (yours or a
+    candidate's) is scored against its nearest one.
     """
     if not embeddings_path.is_file():
         raise FileNotFoundError(
@@ -37,39 +96,36 @@ def _load_profile_centroids(embeddings_path: Path, n_clusters: int = 1) -> np.nd
             "Run the collection embedding step first to generate this file."
         )
     data = np.load(embeddings_path)
-    embs = data["embeddings"].astype(np.float32) if "embeddings" in data else data[list(data.keys())[0]].astype(np.float32)
+    key = "embeddings" if "embeddings" in data else list(data.keys())[0]
+    embs = data[key].astype(np.float32)
 
     k = min(n_clusters, len(embs))
-
     if k <= 1:
-        centroid = np.mean(embs, axis=0, keepdims=True)
-        logger.info("Single collection centroid (dim=%s, tracks=%s)", centroid.shape[1], len(embs))
-        return centroid
+        labels = np.zeros(len(embs), dtype=int)
+    else:
+        try:
+            from sklearn.cluster import KMeans  # type: ignore[import]
+        except ImportError as exc:
+            raise ImportError("scikit-learn is required for multi-centroid mode") from exc
+        labels = KMeans(n_clusters=k, random_state=42, n_init=10).fit(embs).labels_
+    # Centroids as exact member means, so the leave-one-out maths is exact.
+    present = np.unique(labels)
+    labels = np.searchsorted(present, labels)
+    centroids = np.stack([embs[labels == i].mean(axis=0) for i in range(len(present))])
 
-    try:
-        from sklearn.cluster import KMeans  # type: ignore[import]
-    except ImportError as exc:
-        raise ImportError("scikit-learn is required for multi-centroid mode") from exc
-
-    km = KMeans(n_clusters=k, random_state=42, n_init=10)
-    km.fit(embs)
-    centroids = km.cluster_centers_.astype(np.float32)
-    sizes = np.bincount(km.labels_).tolist()
-    logger.info("K-means profile: %s clusters from %s tracks (sizes: %s)", k, len(embs), sizes)
-    return centroids
+    own_scores = _leave_one_out_scores(embs, labels, centroids)
+    logger.info(
+        "Taste profile: %s cluster(s) from %s tracks (sizes: %s); own-track "
+        "scores p25/p50/p75 = %.3f / %.3f / %.3f",
+        len(centroids), len(embs), np.bincount(labels).tolist(),
+        *np.percentile(own_scores, [25, 50, 75]),
+    )
+    return TasteProfile(centroids=centroids.astype(np.float32), own_scores=own_scores)
 
 
-def _max_cosine_similarity(emb: np.ndarray, centroids: np.ndarray) -> float:
-    """Return the highest cosine similarity between emb and any centroid row."""
-    emb_norm = np.linalg.norm(emb)
-    if emb_norm == 0:
-        return 0.0
-    centroid_norms = np.linalg.norm(centroids, axis=1)
-    valid = centroid_norms > 0
-    if not np.any(valid):
-        return 0.0
-    sims = (centroids[valid] @ emb) / (centroid_norms[valid] * emb_norm)
-    return float(np.max(sims))
+def _collection_percentile(score: float, own_scores: np.ndarray) -> float:
+    """Percentage of your own tracks that *score* beats (0–100)."""
+    return 100.0 * np.searchsorted(own_scores, score, side="left") / len(own_scores)
 
 
 def _make_client(config: AppConfig) -> DiscogsClient | None:
@@ -195,8 +251,11 @@ def audio_rank(
     Steps:
       1. Download audio for each release (yt-dlp from Discogs video URL).
       2. Compute EffNet embeddings.
-      3. Score each candidate by cosine similarity to the collection centroid.
-      4. Rank purely by that similarity and apply the have/want caps.
+      3. Score each track against its nearest taste cluster and average the
+         track scores per release; express it as a percentile of how your
+         own tracks score.
+      4. Drop releases below audio.min_collection_percentile, rank the rest
+         by score, and apply the have/want caps.
 
     Metadata signals are deliberately not blended in: each bucket's signal is
     on its own scale (and 0 outside its bucket), so blending would penalise
@@ -243,36 +302,66 @@ def audio_rank(
     active_profile = profile_path or config.paths.collection_embeddings
     if profile_path:
         logger.info("Using custom vibe profile: %s", profile_path)
-    profile_centroids = _load_profile_centroids(active_profile, n_clusters=ac.n_clusters)
+    taste = _load_taste_profile(active_profile, n_clusters=ac.n_clusters)
 
     # Verify dimension compatibility
-    sample_emb = next(iter(embeddings.values()))
-    if sample_emb.shape[0] != profile_centroids.shape[1]:
+    sample = np.atleast_2d(next(iter(embeddings.values())))
+    if sample.shape[1] != taste.centroids.shape[1]:
         raise ValueError(
-            f"Embedding dimension mismatch: candidate={sample_emb.shape[0]} "
-            f"vs profile={profile_centroids.shape[1]}. "
+            f"Embedding dimension mismatch: candidate={sample.shape[1]} "
+            f"vs profile={taste.centroids.shape[1]}. "
             "Ensure you used the same EffNet model to build both."
         )
 
     df = df.copy()
+    # NaN (not 0.0) for releases with no usable audio: 0.0 would read as a
+    # measured, very poor match.
     df["audio_sim"] = df["release_id"].map(
-        lambda rid: _max_cosine_similarity(embeddings[int(rid)], profile_centroids)
+        lambda rid: _release_score(embeddings[int(rid)], taste.centroids)
         if int(rid) in embeddings
-        else 0.0
+        else np.nan
+    )
+    df["audio_percentile"] = df["audio_sim"].map(
+        lambda s: np.nan if pd.isna(s) else round(_collection_percentile(s, taste.own_scores), 1)
     )
 
-    n_audio = (df["audio_sim"] > 0).sum()
-    logger.info(
-        "Audio similarity computed for %s / %s releases", n_audio, len(df)
-    )
+    # Keep only releases that sound at least as much like the collection as
+    # your own min_collection_percentile-th track. Ranking alone always fills
+    # the list, however poor the matches; this lets a weak run come back
+    # short instead. Releases with no audio can't be vouched for, so they're
+    # out too (0 disables the floor and keeps them, ranked last).
+    min_pct = ac.min_collection_percentile
+    has_audio = df["audio_sim"].notna()
+    if min_pct > 0:
+        passing = has_audio & (df["audio_percentile"] >= min_pct)
+        logger.info(
+            "Audio floor (>= %sth percentile of your own tracks): %s pass | %s below | "
+            "%s without audio",
+            min_pct, int(passing.sum()), int((has_audio & ~passing).sum()),
+            int((~has_audio).sum()),
+        )
+        pool = df[passing]
+        if len(pool) < ac.top_n_final:
+            logger.warning(
+                "Only %s releases clear the audio floor (wanted %s) — the list will "
+                "be shorter. Lower audio.min_collection_percentile to admit weaker "
+                "matches.",
+                len(pool), ac.top_n_final,
+            )
+    else:
+        pool = df
+        logger.info("Audio similarity computed for %s / %s releases", int(has_audio.sum()), len(df))
 
     # No bucket quotas here — the best-sounding records win regardless of
-    # which bucket they came from. Rank the whole pool by audio similarity
-    # (stable, so releases without audio keep score's order among
-    # themselves), then walk down it applying the have/want caps until
-    # top_n_final releases pass.
-    ranked = df.sort_values("audio_sim", ascending=False, kind="stable").reset_index(drop=True)
+    # which bucket they came from. Rank by audio score (stable, so releases
+    # without audio keep score's order among themselves at the end), then
+    # walk down it applying the have/want caps until top_n_final pass.
+    ranked = pool.sort_values(
+        "audio_sim", ascending=False, kind="stable", na_position="last"
+    ).reset_index(drop=True)
     top = select_within_have_want_caps(ranked, config, client)
+    if top.empty:
+        top = ranked.head(0).copy()
 
     # Add convenience URL columns
     top["discogs_url"] = top["release_id"].map(discogs_release_url)
@@ -367,7 +456,7 @@ def run_audio_rank(config: AppConfig, *, force: bool = False, profile_path: Path
         c for c in [
             "release_id", "bucket", "title", "artists", "labels", "styles",
             "country", "released", "affinity_score", "style_match_count", "preference_match_count",
-            "audio_sim",
+            "audio_sim", "audio_percentile",
             "have_count", "want_count",
             "image_url", "discogs_url", "youtube_url",
         ]

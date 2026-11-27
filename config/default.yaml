@@ -52,6 +52,7 @@ audio:
   download_workers: 4
   history_exclusion_runs: 0
   n_clusters: 4
+  min_collection_percentile: 25  # a release must sound at least as much like your collection as your own 25th-percentile track to make the final list; fewer than top_n_final can pass. 0 = no floor (list always filled).
   max_have_count: 600  # applied during the final pick — walks down the audio-ranked pool until top_n_final releases pass
   max_want_count: 600
   cookies_from_browser: chrome  # required — YouTube now blocks most anonymous yt-dlp requests ("Sign in to confirm you're not a bot"); set to your logged-in browser (chrome/safari/firefox/etc.), or "" to disable
