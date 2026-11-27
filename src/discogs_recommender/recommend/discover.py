@@ -399,24 +399,30 @@ _STYLE_MATCH_SQL = """
         r.released,
         r.master_id,
         0.0       AS affinity_score,
-        COUNT(DISTINCT rs.style) AS style_match_count
+        COUNT(DISTINCT rs.style) AS style_match_count,
+        COUNT(DISTINCT rs.style) * 1.0 / tot.n AS style_match_share
     FROM release r
     JOIN release_genre rg ON r.id = rg.release_id
     JOIN release_style rs ON r.id = rs.release_id
+    JOIN (
+        SELECT release_id, COUNT(DISTINCT style) AS n
+        FROM release_style GROUP BY release_id
+    ) tot ON tot.release_id = r.id
     WHERE rg.genre = ?
       AND rs.style IN ({style_placeholders})
-      AND (
-          SELECT COUNT(DISTINCT rs_all.style) FROM release_style rs_all
-          WHERE rs_all.release_id = r.id
-      ) <= {max_release_styles}
+      AND tot.n <= {max_release_styles}
       {owned_exclusion}
       {vinyl_filter}
     GROUP BY r.id
     HAVING COUNT(DISTINCT rs.style) >= {min_style_matches}
-    -- Most of the pool ties on matched-style count (a 5-way cap leaves few
-    -- distinct values), so the shuffle tiebreak (see _SHUFFLE_KEY) decides
-    -- which of them make the pool.
-    ORDER BY COUNT(DISTINCT rs.style) DESC, {shuffle_key}
+    -- Rank by the SHARE of a release's styles that are yours, not the count.
+    -- Ranking by count meant "most tags wins": every discovery pick matched
+    -- 5 styles (the cap), and 5-style releases are genre-mixed records that
+    -- sounded least like the collection (median 10th percentile on audio vs
+    -- 25th for 2-style releases). By share, a 2-style release whose tags are
+    -- both yours ranks level with a 5-for-5 one; most tie at 1.0, so the
+    -- shuffle (see _SHUFFLE_KEY) decides among them.
+    ORDER BY style_match_share DESC, {shuffle_key}
     LIMIT ?
 """
 
@@ -724,13 +730,14 @@ def _enrich_candidates(
     df["labels"] = df["release_id"].map(lambda x: label_names_map.get(x, []))
     df["label_ids"] = df["release_id"].map(lambda x: label_ids_map.get(x, []))
 
-    # Each bucket ranks by its own signal: affinity rows by affinity_score
-    # (style_match_count is 0 for them), discovery rows by style_match_count
-    # (affinity_score is 0 for them). A stable sort keeps the SQL's ordering
-    # within ties, which is what orders the discovery pool.
-    return df.sort_values(
-        ["affinity_score", "style_match_count"], ascending=False, kind="stable"
-    ).reset_index(drop=True)
+    # Each bucket keeps the order its own query produced (score picks each
+    # bucket's quota from the top). Only affinity needs sorting here; the
+    # stable sort leaves discovery/preference rows (affinity_score 0) in SQL
+    # order. Re-sorting by style_match_count here would undo discovery's
+    # share-based ranking and bring back "most tags wins".
+    return df.sort_values("affinity_score", ascending=False, kind="stable").reset_index(
+        drop=True
+    )
 
 
 def discover_candidates(

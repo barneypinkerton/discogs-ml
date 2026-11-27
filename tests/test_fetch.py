@@ -44,3 +44,134 @@ def test_auth_failure_aborts(status: int) -> None:
 
     with pytest.raises(DiscogsClientError):
         fetch_video_urls([1], client)  # type: ignore[arg-type]
+
+
+# ── yt-dlp: error reporting, auto-update, fail-fast ──────────────────────────
+
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import discogs_recommender.audio.fetch as fetch_module
+
+
+def test_error_line_skips_the_version_warning() -> None:
+    stderr = (
+        b"WARNING: Your yt-dlp version (2026.08.19) is older than 90 days!\n"
+        b"         It is strongly recommended to always use the latest version.\n"
+        b"WARNING: [youtube] n challenge solving failed\n"
+        b"ERROR: [youtube] _xleBl-yPSo: The page needs to be reloaded.\n"
+    )
+    assert fetch_module._ytdlp_error(stderr) == (
+        "ERROR: [youtube] _xleBl-yPSo: The page needs to be reloaded."
+    )
+    assert fetch_module._ytdlp_error(b"just a warning\n") == "just a warning"
+    assert fetch_module._ytdlp_error(b"") == "(no output)"
+
+
+@pytest.fixture
+def pip_calls(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Record pip invocations instead of running them."""
+    calls: list = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="2026.11.23\n", stderr="")
+
+    monkeypatch.setattr(fetch_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(fetch_module, "_in_virtualenv", lambda: True)
+    return calls
+
+
+def _pip_installs(calls: list) -> list:
+    return [c for c in calls if "pip" in c]
+
+
+def test_update_runs_when_never_done(tmp_path: Path, pip_calls: list) -> None:
+    fetch_module.ensure_latest_ytdlp(tmp_path)
+    installs = _pip_installs(pip_calls)
+    assert len(installs) == 1 and "yt-dlp[default]" in installs[0]
+    assert (tmp_path / fetch_module._UPDATE_STAMP).is_file()
+
+
+def test_update_skipped_within_a_day(tmp_path: Path, pip_calls: list) -> None:
+    (tmp_path / fetch_module._UPDATE_STAMP).touch()
+    fetch_module.ensure_latest_ytdlp(tmp_path)
+    assert _pip_installs(pip_calls) == []
+
+
+def test_update_runs_again_after_a_day(tmp_path: Path, pip_calls: list) -> None:
+    stamp = tmp_path / fetch_module._UPDATE_STAMP
+    stamp.touch()
+    old = time.time() - 25 * 3600
+    os.utime(stamp, (old, old))
+    fetch_module.ensure_latest_ytdlp(tmp_path)
+    assert len(_pip_installs(pip_calls)) == 1
+
+
+def test_update_never_touches_a_system_python(
+    tmp_path: Path, pip_calls: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fetch_module, "_in_virtualenv", lambda: False)
+    fetch_module.ensure_latest_ytdlp(tmp_path)
+    assert _pip_installs(pip_calls) == []
+
+
+def test_failed_update_is_not_fatal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing_run(cmd, **kwargs):
+        if "pip" in cmd:
+            raise subprocess.CalledProcessError(1, cmd, stderr="network unreachable")
+        return subprocess.CompletedProcess(cmd, 0, stdout="2026.08.19\n", stderr="")
+
+    monkeypatch.setattr(fetch_module.subprocess, "run", failing_run)
+    monkeypatch.setattr(fetch_module, "_in_virtualenv", lambda: True)
+    fetch_module.ensure_latest_ytdlp(tmp_path)  # must not raise
+    assert not (tmp_path / fetch_module._UPDATE_STAMP).exists()  # retried next run
+
+
+def _fetch_config(tmp_path: Path):
+    from test_audio_rank import _minimal_config
+
+    config = _minimal_config(tmp_path)
+    config.audio.auto_update_ytdlp = False
+    config.audio.cache_audio = False
+    return config
+
+
+def test_systematic_download_failure_stops_early(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _fetch_config(tmp_path)
+    urls = {rid: [f"https://youtu.be/{rid}"] for rid in range(1, 41)}
+    monkeypatch.setattr(fetch_module, "fetch_video_urls", lambda ids, client, n: urls)
+    monkeypatch.setattr(
+        fetch_module,
+        "download_audio",
+        lambda *a, **k: (None, "ERROR: The page needs to be reloaded.", False),
+    )
+    with pytest.raises(RuntimeError, match="page needs to be reloaded"):
+        fetch_module.fetch_and_download(list(urls), config, client=object())
+
+
+def test_partial_failures_do_not_stop_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _fetch_config(tmp_path)
+    urls = {rid: [f"https://youtu.be/{rid}"] for rid in range(1, 41)}
+    monkeypatch.setattr(fetch_module, "fetch_video_urls", lambda ids, client, n: urls)
+
+    def every_third_fails(rid, url, audio_dir, **kwargs):
+        if rid % 3 == 0:
+            return None, "ERROR: Video unavailable", False
+        return tmp_path / f"{rid}.wav", None, False
+
+    monkeypatch.setattr(fetch_module, "download_audio", every_third_fails)
+    audio_paths, _ = fetch_module.fetch_and_download(list(urls), config, client=object())
+    assert len(audio_paths) == 27  # 40 minus the 13 multiples of 3
+
+
+def test_error_summary_groups_by_kind_not_video() -> None:
+    a = fetch_module._error_kind("ERROR: [youtube] kW__1uBT4ug: Video unavailable. This video is private")
+    b = fetch_module._error_kind("ERROR: [youtube] s9sEKXqn9vs: Video unavailable. This video is private")
+    assert a == b == "ERROR: [youtube] Video unavailable. This video is private"

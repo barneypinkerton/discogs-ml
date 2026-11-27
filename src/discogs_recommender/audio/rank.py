@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+from datetime import date
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -57,6 +59,44 @@ def _release_score(tracks: np.ndarray, centroids: np.ndarray) -> float:
     keeps one-track and six-track releases on the same scale.
     """
     return float(_track_scores(tracks, centroids).mean())
+
+
+# A cap so one odd run can't flatten everything. With too few releases to
+# estimate either the pull strength or the run mean, no shrinking is done:
+# a mean of two or three releases is no better a prior than the scores.
+_MIN_RELEASES_TO_SHRINK = 5
+_MAX_SHRINK_TRACKS = 10.0
+
+
+def _shrink_release_scores(
+    track_scores: dict[int, np.ndarray],
+) -> tuple[dict[int, float], float, float]:
+    """Pull each release's mean track score towards the run's overall mean,
+    harder the fewer tracks it rests on.
+
+    A one-track average is a noisy estimate (on this collection its
+    percentile varies ~1.6x as much as a 3-4 track release's), so ranking on
+    raw averages lets lucky one-track releases crowd the top — they were 26%
+    of candidates but 40% of the final 20. This is the standard empirical-
+    Bayes fix: shrunk = (n*mean + k*prior) / (n + k), where k = within-
+    release track variance / between-release variance, estimated from this
+    run. Returns (release_id -> shrunk score, k, prior).
+    """
+    means = {rid: float(s.mean()) for rid, s in track_scores.items()}
+    counts = {rid: len(s) for rid, s in track_scores.items()}
+    prior = float(np.mean(np.concatenate(list(track_scores.values()))))
+
+    multi = [s for s in track_scores.values() if len(s) >= 2]
+    k = 0.0
+    if len(multi) >= _MIN_RELEASES_TO_SHRINK and len(means) >= _MIN_RELEASES_TO_SHRINK:
+        within = float(np.mean([s.var(ddof=1) for s in multi]))
+        noise = float(np.mean([within / counts[r] for r in means]))
+        between = float(np.var(list(means.values()), ddof=1)) - noise
+        k = _MAX_SHRINK_TRACKS if between <= 0 else min(within / between, _MAX_SHRINK_TRACKS)
+    shrunk = {
+        rid: (counts[rid] * means[rid] + k * prior) / (counts[rid] + k) for rid in means
+    }
+    return shrunk, k, prior
 
 
 def _leave_one_out_scores(
@@ -252,8 +292,9 @@ def audio_rank(
       1. Download audio for each release (yt-dlp from Discogs video URL).
       2. Compute EffNet embeddings.
       3. Score each track against its nearest taste cluster and average the
-         track scores per release; express it as a percentile of how your
-         own tracks score.
+         track scores per release, pulling releases with few tracks towards
+         the run mean (see _shrink_release_scores); express it as a
+         percentile of how your own tracks score.
       4. Drop releases below audio.min_collection_percentile, rank the rest
          by score, and apply the have/want caps.
 
@@ -314,16 +355,30 @@ def audio_rank(
         )
 
     df = df.copy()
+    track_scores = {
+        int(rid): _track_scores(embeddings[int(rid)], taste.centroids)
+        for rid in df["release_id"]
+        if int(rid) in embeddings
+    }
+    shrunk, k, prior = _shrink_release_scores(track_scores) if track_scores else ({}, 0.0, 0.0)
+    if track_scores:
+        logger.info(
+            "Few-track releases pulled towards the run mean (%.3f) with a weight of "
+            "%.1f tracks",
+            prior, k,
+        )
+
+    def _pct(score: float) -> float:
+        return round(_collection_percentile(score, taste.own_scores), 1)
+
     # NaN (not 0.0) for releases with no usable audio: 0.0 would read as a
     # measured, very poor match.
-    df["audio_sim"] = df["release_id"].map(
-        lambda rid: _release_score(embeddings[int(rid)], taste.centroids)
-        if int(rid) in embeddings
-        else np.nan
-    )
-    df["audio_percentile"] = df["audio_sim"].map(
-        lambda s: np.nan if pd.isna(s) else round(_collection_percentile(s, taste.own_scores), 1)
-    )
+    rid_int = df["release_id"].astype(int)
+    df["audio_tracks"] = rid_int.map(lambda r: len(track_scores[r]) if r in track_scores else 0)
+    df["audio_sim"] = rid_int.map(lambda r: float(track_scores[r].mean()) if r in track_scores else np.nan)
+    df["audio_score"] = rid_int.map(lambda r: shrunk.get(r, np.nan))
+    df["audio_percentile"] = df["audio_score"].map(lambda s: np.nan if pd.isna(s) else _pct(s))
+    raw_percentile = df["audio_sim"].map(lambda s: np.nan if pd.isna(s) else _pct(s))
 
     # Keep only releases that sound at least as much like the collection as
     # your own min_collection_percentile-th track. Ranking alone always fills
@@ -333,7 +388,14 @@ def audio_rank(
     min_pct = ac.min_collection_percentile
     has_audio = df["audio_sim"].notna()
     if min_pct > 0:
-        passing = has_audio & (df["audio_percentile"] >= min_pct)
+        # Both the raw and the shrunk score must clear the floor: shrinking
+        # pulls a one-track release towards the run mean, which would
+        # otherwise lift a poor single track over the line.
+        passing = (
+            has_audio
+            & (df["audio_percentile"] >= min_pct)
+            & (raw_percentile >= min_pct)
+        )
         logger.info(
             "Audio floor (>= %sth percentile of your own tracks): %s pass | %s below | "
             "%s without audio",
@@ -357,7 +419,7 @@ def audio_rank(
     # without audio keep score's order among themselves at the end), then
     # walk down it applying the have/want caps until top_n_final pass.
     ranked = pool.sort_values(
-        "audio_sim", ascending=False, kind="stable", na_position="last"
+        "audio_score", ascending=False, kind="stable", na_position="last"
     ).reset_index(drop=True)
     top = select_within_have_want_caps(ranked, config, client)
     if top.empty:
@@ -417,6 +479,69 @@ def _next_top10_path(exports_dir: Path) -> Path:
     return top10_dir / f"top10_v{next_v}.csv"
 
 
+def _as_text(value: object) -> str:
+    """Render a JSON-list column ('["A", "B"]') or scalar as plain text."""
+    if isinstance(value, str) and value.startswith("["):
+        try:
+            return ", ".join(str(v) for v in json.loads(value))
+        except ValueError:
+            pass
+    return "" if value is None or (isinstance(value, float) and np.isnan(value)) else str(value)
+
+
+def write_review_list(top: pd.DataFrame, path: Path, *, today: date | None = None) -> Path:
+    """Write the run's picks as a Markdown listening list.
+
+    Everything on it is new (see score._drop_already_seen) and won't be
+    shown again; keepers go on the Discogs wantlist, which also stops the
+    pipeline recommending them.
+    """
+    today = today or date.today()
+    lines = [f"# Records to review — {today:%A %d %B %Y}", ""]
+    if top.empty:
+        lines += ["Nothing cleared the audio floor this week. See the audio_rank log."]
+    else:
+        lines += [
+            f"{len(top)} new records. Like one? Add it to your Discogs wantlist. "
+            "Either way, none of these will be shown again.",
+            "",
+        ]
+    for i, row in enumerate(top.to_dict("records"), start=1):
+        meta = " · ".join(
+            x for x in (
+                _as_text(row.get("labels")), str(row.get("released") or "")[:4],
+                _as_text(row.get("country")),
+            ) if x
+        )
+        match = ""
+        if pd.notna(row.get("audio_percentile")):
+            tracks = int(row.get("audio_tracks") or 0)
+            match = (
+                f"Sounds more like your collection than {row['audio_percentile']:.0f}% "
+                f"of your own tracks ({tracks} track{'s' if tracks != 1 else ''} heard)"
+            )
+        links = " · ".join(
+            f"[{name}]({url})" for name, url in (
+                ("YouTube", row.get("youtube_url")), ("Discogs", row.get("discogs_url"))
+            ) if isinstance(url, str) and url
+        )
+        lines += [
+            f"## {i}. {_as_text(row.get('artists'))} – {row.get('title', '')}",
+            "",
+            meta,
+            "",
+            f"{_as_text(row.get('styles'))} · via {row.get('bucket', '')}",
+            "",
+        ]
+        if match:
+            lines += [match, ""]
+        if links:
+            lines += [links, ""]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    return path
+
+
 def run_audio_rank(config: AppConfig, *, force: bool = False, profile_path: Path | None = None) -> Path:
     """Read recommendations.csv, run audio ranking, write a versioned top10 CSV."""
     in_path = config.paths.recommendations_file
@@ -456,7 +581,7 @@ def run_audio_rank(config: AppConfig, *, force: bool = False, profile_path: Path
         c for c in [
             "release_id", "bucket", "title", "artists", "labels", "styles",
             "country", "released", "affinity_score", "style_match_count", "preference_match_count",
-            "audio_sim", "audio_percentile",
+            "audio_score", "audio_percentile", "audio_sim", "audio_tracks",
             "have_count", "want_count",
             "image_url", "discogs_url", "youtube_url",
         ]
@@ -464,4 +589,8 @@ def run_audio_rank(config: AppConfig, *, force: bool = False, profile_path: Path
     ]
     top[export_cols].to_csv(out_path, index=False)
     logger.info("Wrote top %s audio-ranked recommendations to %s", len(top), out_path)
+    review = write_review_list(
+        top, config.paths.exports_dir / "review" / f"review_{date.today():%Y-%m-%d}.md"
+    )
+    logger.info("Wrote review list to %s", review)
     return out_path

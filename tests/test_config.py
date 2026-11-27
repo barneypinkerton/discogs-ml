@@ -82,3 +82,16 @@ def test_token_cannot_come_from_yaml(
         cfg = load_config(_write(tmp_path, {"discogs": {"user_token": "from-yaml"}}))
     assert cfg.discogs.user_token == "from-env"
     assert "discogs.user_token" in " ".join(r.getMessage() for r in caplog.records)
+
+
+def test_preferences_section_loads_lists_and_years(tmp_path: Path) -> None:
+    raw = {"preferences": {"styles": ["House", "UK Garage"], "countries": "Spain",
+                           "year_from": 1995, "year_to": "2008"}}
+    cfg = load_config(_write(tmp_path, raw))
+    assert cfg.preferences.styles == ["House", "UK Garage"]
+    assert cfg.preferences.countries == ["Spain"]  # a bare string becomes a list
+    assert (cfg.preferences.year_from, cfg.preferences.year_to) == (1995, 2008)
+
+
+def test_no_preferences_section_means_none(tmp_path: Path) -> None:
+    assert load_config(_write(tmp_path, {})).preferences.is_empty()

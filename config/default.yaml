@@ -43,9 +43,11 @@ score:
   max_per_label: 3
   top_n_export: 100  # size of the pool handed to audio_rank for EffNet analysis (every one gets downloaded + embedded, so this drives audio_rank's runtime)
   exclude_owned_artists: true  # drop releases crediting an artist already in your collection/wantlist. Labels are never excluded — owning a label is the signal you want more from it.
+  exclude_previously_shown: true  # never re-pick anything that appeared in an earlier final list (exports/top10/), so every weekly list is new
+  skip_audio_scored: true  # skip releases already audio-scored in an earlier run: explore new candidates instead of re-downloading/re-judging old ones
 
 audio:
-  top_n_final: 20
+  top_n_final: 10  # records per review list
   cache_audio: true
   download_timeout_s: 120
   max_videos_per_release: 6
@@ -56,3 +58,14 @@ audio:
   max_have_count: 600  # applied during the final pick — walks down the audio-ranked pool until top_n_final releases pass
   max_want_count: 600
   cookies_from_browser: chrome  # required — YouTube now blocks most anonymous yt-dlp requests ("Sign in to confirm you're not a bot"); set to your logged-in browser (chrome/safari/firefox/etc.), or "" to disable
+  auto_update_ytdlp: true  # upgrade yt-dlp (+ its YouTube challenge solver) in this venv at most once a day before downloading. YouTube changes its bot checks every few weeks; a 3-month-old yt-dlp failed every download.
+
+# Saved wizard picks for the preference bucket. Used whenever the wizard
+# doesn't ask (weekly/unattended runs, --no-interactive, or "no" at the
+# startup prompt); answering the wizard always takes priority. Values must be
+# Discogs styles/countries exactly. Remove the section for no preference bucket.
+preferences:
+  styles: [House, Techno, Tech House, Minimal, Abstract, Dub, Dubstep, Leftfield, Garage House, UK Garage, Bass Music]
+  countries: [UK, US, Germany, France, Netherlands, Italy, Japan, Spain]
+  year_from: 1995
+  year_to: 2008

@@ -339,3 +339,31 @@ def test_affinity_bucket_needs_a_real_artist_or_label_link(config: AppConfig) ->
 def test_release_ids_stay_integers_without_preferences(config: AppConfig) -> None:
     discover_candidates(config, force=True, user_prefs=None)
     assert pd.read_csv(config.paths.candidates_file)["release_id"].dtype == "int64"
+
+
+def test_discovery_ranks_by_share_of_styles_not_tag_count(config: AppConfig) -> None:
+    """Ranking by matched-style COUNT made every discovery pick a 5-style
+    (genre-mixed) release. By share, a 2-for-2 release ranks level with a
+    5-for-5 one, and a release with styles that aren't yours ranks lower.
+    """
+    conn = sqlite3.connect(config.paths.db_path)
+    many = ["Techno", "Minimal", "Acid", "Electro", "Dub Techno"]
+    conn.executemany(  # widen the owned record's styles so 5-for-5 is possible
+        "INSERT INTO release_style VALUES (1, ?)", [(s,) for s in many[2:]]
+    )
+    for rid in range(700, 710):
+        _add_release(conn, rid, styles=many)  # 5 of 5 match
+    for rid in range(710, 720):
+        _add_release(conn, rid, styles=["Techno", "Minimal"])  # 2 of 2 match
+    for rid in range(720, 730):
+        _add_release(conn, rid, styles=["Techno", "Minimal", "Trance"])  # 2 of 3
+    conn.commit()
+    conn.close()
+
+    config.discover.candidate_pool_limit = 20  # -> 10 discovery slots
+    df = _run(config)
+    picks = df[df["bucket"] == "discovery"]
+    assert len(picks) == 10
+    assert (picks["style_match_share"] == 1.0).all(), "partial matches rank below full ones"
+    kinds = {5 if rid < 710 else 2 for rid in picks.index if 700 <= rid < 720}
+    assert kinds == {2, 5}, "both 2-style and 5-style releases should be picked"

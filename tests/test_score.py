@@ -321,3 +321,23 @@ def test_preference_picks_span_match_tiers() -> None:
     picked = out[out["bucket"] == "preference"]["preference_match_count"].tolist()
 
     assert picked == [3] * 5 + [1] * 5
+
+
+def test_drop_already_seen_skips_shown_and_scored(tmp_path) -> None:
+    import numpy as np
+    from discogs_recommender.audio.embed import save_embedding_cache
+    from discogs_recommender.recommend.score import _drop_already_seen
+
+    config = _minimal_config()
+    config.paths.exports_dir = tmp_path / "exports"
+    config.paths.candidate_embeddings_cache = tmp_path / "cache.npz"
+    (tmp_path / "exports" / "top10").mkdir(parents=True)
+    pd.DataFrame({"release_id": [1]}).to_csv(tmp_path / "exports/top10/top10_v1.csv", index=False)
+    save_embedding_cache(config.paths.candidate_embeddings_cache, {2: np.ones((1, 4), dtype=np.float32)})
+    df = pd.DataFrame({"release_id": [1, 2, 3]})
+
+    assert list(_drop_already_seen(df, config)["release_id"]) == [3]
+    config.score.skip_audio_scored = False
+    assert list(_drop_already_seen(df, config)["release_id"]) == [2, 3]
+    config.score.exclude_previously_shown = False
+    assert list(_drop_already_seen(df, config)["release_id"]) == [1, 2, 3]

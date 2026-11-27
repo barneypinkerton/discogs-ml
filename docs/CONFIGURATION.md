@@ -45,12 +45,14 @@ The `score` stage is purely local — it makes no Discogs API calls. It filters 
 | `max_per_artist` / `max_per_label` | 2 / 3 | Cap on slots per canonical artist/label (alias- and parent-aware), shared across all buckets. Lower = more diversity, fewer repeats from the same artist or label. |
 | `top_n_export` | 100 | Rows written to `recommendations.csv` — the pool handed to `audio_rank`. Every one gets downloaded and embedded, so this is the main lever on `audio_rank`'s runtime, not `score`'s. |
 | `exclude_owned_artists` | true | If true, drops any candidate crediting an artist already in your collection/wantlist. Labels are deliberately **never** excluded — owning a label is the signal that you want *more* from it, so a release on a label you own by an artist you don't is exactly what the affinity bucket is for. `false` = allows more "new record from an artist you own" recommendations. Applied in `discover`'s SQL, before the pool limits, so excluded releases never take up pool slots (`score` repeats it as a safety net). |
+| `exclude_previously_shown` | true | Skip anything that appeared in an earlier final list (`exports/top10/top10_v*.csv`), so every list — and every weekly review — is new. |
+| `skip_audio_scored` | true | Skip releases already audio-scored in an earlier run (they're in the embedding cache), so each run spends its download/embedding time on new candidates instead of re-judging old ones. |
 
 **Audio ranking** (`audio:`)
 
 | Setting | Default | Effect |
 |---------|---------|--------|
-| `top_n_final` | 20 | Rows in the final `top10_vN.csv` — the top N of the `top_n_export` pool by `audio_sim`, no bucket quotas. Can be fewer: releases below `min_collection_percentile` are dropped first. |
+| `top_n_final` | 10 | Rows in the final `top10_vN.csv` and review list — the top N of the `top_n_export` pool by `audio_sim`, no bucket quotas. Can be fewer: releases below `min_collection_percentile` are dropped first. |
 | `cache_audio` | true | If true, reuses already-downloaded `.wav` files and the YouTube URL cache instead of re-fetching. Turn off to force fresh downloads. |
 | `download_timeout_s` | 120 | Per-track `yt-dlp` download timeout. Lower = more tracks get skipped when downloads are slow. |
 | `max_videos_per_release` | 6 | Cap on YouTube videos fetched per release for embedding. Higher = better audio signal per release but slower/more downloads. |
@@ -60,3 +62,14 @@ The `score` stage is purely local — it makes no Discogs API calls. It filters 
 | `min_collection_percentile` | 25 | Audio floor for the final list. Each of your own tracks is scored against your taste clusters (leaving the track itself out of its cluster), and a candidate's `audio_percentile` is the share of your tracks it beats. Only releases at or above this percentile are kept, and releases with no usable audio are dropped. If fewer than `top_n_final` pass, the list comes back short instead of padding with weak matches. Higher = shorter, more consistently on-taste lists; `0` = no floor (old behaviour: the list is always filled, no-audio releases last). |
 | `max_have_count` / `max_want_count` | 600 / 600 | Applied during the final pick: `audio_rank` walks down the audio-ranked pool fetching community counts and skipping anything above these, until `top_n_final` releases pass — so only the handful of releases actually considered get looked up. Master-level counts are preferred over pressing-level ones. Raise these to let more mainstream/popular releases through; lower them to push results further underground. Releases whose counts can't be fetched are kept (unknown ≠ too popular). |
 | `cookies_from_browser` | `chrome` | Browser to pull real, logged-in YouTube cookies from (`chrome`, `safari`, `firefox`, etc.), passed to `yt-dlp --cookies-from-browser`. **Effectively required** — YouTube now blocks most anonymous download requests outright ("Sign in to confirm you're not a bot"), so without this, most tracks fail to download regardless of network/yt-dlp version. Empty string disables it (anonymous requests, expect a high failure rate). |
+| `auto_update_ytdlp` | true | Before downloading, upgrade `yt-dlp[default]` (yt-dlp plus `yt-dlp-ejs`, the solver for YouTube's JavaScript challenge) in the project venv, at most once every 24 hours. Skipped with a warning when not running in a virtualenv, and a failed update (e.g. offline) just continues on the installed version. Turn off to pin yt-dlp yourself. |
+
+**Saved preferences** (`preferences:`)
+
+The preference bucket's criteria for runs where the wizard doesn't ask — scheduled weekly runs, `--no-interactive`, or answering "no" at the startup prompt. Answering the wizard always takes priority, including choosing nothing. Values must match Discogs style and country names exactly. Remove the section to run without a preference bucket.
+
+| Setting | Default | Effect |
+|---------|---------|--------|
+| `styles` | none | Discogs styles, e.g. `[House, UK Garage, Bass Music]`. |
+| `countries` | none | Discogs release countries, e.g. `[UK, Spain]`. |
+| `year_from` / `year_to` | none | Release-year range, inclusive. |

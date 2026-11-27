@@ -12,6 +12,7 @@ Large data files live outside this repo under `~/DiscogsData`.
 - Discogs API token — [discogs.com/settings/developers](https://www.discogs.com/settings/developers)
 - Discogs monthly data dump (or a pre-built SQLite DB)
 - `ffmpeg` in PATH (used by yt-dlp for audio conversion)
+- [Deno](https://deno.com) in PATH (`brew install deno`) — yt-dlp needs a JavaScript runtime to pass YouTube's download checks. yt-dlp itself is upgraded automatically once a day (`audio.auto_update_ytdlp`)
 - For audio ranking: `requirements-audio.txt`, the Essentia Discogs-EffNet model (see below), and a browser on this machine logged into YouTube — set `audio.cookies_from_browser` (e.g. `chrome`) in the config, since YouTube now blocks most anonymous `yt-dlp` requests outright
 
 ### Models & sources
@@ -102,7 +103,7 @@ It scans `.mp3/.wav/.flac/.aiff/.m4a` files, runs EffNet on each track (mean-poo
 | `sync_profile` | `profile/releases.json` | Fetches your collection + wantlist via Discogs API | Rate-limited (30 req/min default); a few minutes for a low-thousands collection+wantlist |
 | `discover` | `exports/candidates.csv` | SQL candidate pool: artist/label affinity, style-matched discovery, and (with the wizard) an explicit preference bucket — 50k rows total, vinyl only, no compilations | **Measured ~2 min** on a ~60GB catalog |
 | `score` | `exports/recommendations.csv` | Filters the pool and fills each bucket's quota under shared artist/label caps, writing the top 100 (`score.top_n_export`) | Not re-benchmarked since it went API-free; local SQLite + pandas only, so fast relative to the stages either side |
-| `audio_rank` | `exports/top10/top10_vN.csv` | Downloads audio, computes EffNet embeddings, applies the have/want caps, returns top 20 (`audio.top_n_final`) as a new versioned file each run | Not benchmarked; ~10–30+ min depending on network (up to `max_videos_per_release × top_n_final` downloads) |
+| `audio_rank` | `exports/top10/top10_vN.csv` | Downloads audio, computes EffNet embeddings, applies the have/want caps, returns the top 10 (`audio.top_n_final`) as a new versioned file each run | Not benchmarked; ~10–30+ min depending on network (up to `max_videos_per_release × top_n_final` downloads) |
 
 "Measured" = timed end-to-end on this project's real ~60GB catalog and collection; everything else is order-of-magnitude and will vary with your hardware/connection/collection size.
 
@@ -139,7 +140,7 @@ Set up genre/country/year preferences and/or an audio vibe profile interactively
 
 Style/country/year questions only appear when `discover` is in the run; the vibe-profile question only when `audio_rank` is. `y` launches a wizard to pick styles/countries/years to focus on beyond what's already in your collection — learned collection/wantlist affinities always apply regardless. `n`/Enter skips straight through using pure collection-derived affinities. Two flags bypass the question for scripting: `--interactive` (skip straight to the wizard) and `--no-interactive` (skip straight past it, collection-only) — and it's auto-skipped whenever stdin isn't a TTY (cron, CI, piped input), so scripted runs never hang.
 
-Wizard picks get their own **preference bucket** in `discover`: releases matching any of your chosen styles, countries, or years, grouped by how many of those criteria they match. Full matches fill the bucket first; partial matches only fill in if full matches run out (set by `discover.preference_full_match_share`, default `1.0`). It sits alongside the affinity and discovery buckets with its own quota rather than overriding them — with preferences set, the three split the pool evenly three ways — so explicit picks *add* representation for things your collection doesn't already point at instead of becoming the whole run. Since preferences are only chosen interactively (nothing is saved), and `discover`/`score` cache their output, both are auto-forced to regenerate whenever the wizard sets preferences — otherwise a fresh pick would silently have no effect on cached output. Use plain `--force` to rebuild any stage's cache regardless (e.g. after updating your collection: `sync_profile --force`).
+Wizard picks get their own **preference bucket** in `discover`: releases matching any of your chosen styles, countries, or years, grouped by how many of those criteria they match. Full matches fill the bucket first; partial matches only fill in if full matches run out (set by `discover.preference_full_match_share`, default `1.0`). It sits alongside the affinity and discovery buckets with its own quota rather than overriding them — with preferences set, the three split the pool evenly three ways — so explicit picks *add* representation for things your collection doesn't already point at instead of becoming the whole run. Picks can also be saved in the `preferences:` section of `config/default.yaml`; they're used whenever the wizard doesn't ask (scheduled runs, `--no-interactive`, or "no" at the prompt), and answering the wizard always overrides them. Since `discover`/`score` cache their output, both are auto-forced to regenerate whenever the wizard sets preferences — otherwise a fresh pick would silently have no effect on cached output. Use plain `--force` to rebuild any stage's cache regardless (e.g. after updating your collection: `sync_profile --force`).
 
 #### Output: `top10/top10_vN.csv`
 
@@ -155,12 +156,27 @@ Wizard picks get their own **preference bucket** in `discover`: releases matchin
 | `affinity_score` | Artist/label affinity from your collection (affinity bucket only; 0 elsewhere) |
 | `style_match_count` | How many of your styles the release matches (discovery bucket only; 0 elsewhere) |
 | `preference_match_count` | How many wizard criteria the release matches (preference bucket only) |
+| `audio_score` | `audio_sim` with releases that have few tracks pulled towards the run average (what the list is ranked by) |
+| `audio_tracks` | How many tracks the score is based on |
 | `audio_sim` | Average per-track cosine similarity to your nearest taste cluster |
 | `audio_percentile` | Share of your own tracks this release out-scores (0–100) — e.g. 80 = sounds more like your collection than 80% of your own tracks |
 | `have_count` / `want_count` | Community stats (master-level where available) |
 | `image_url` | Release cover art |
 | `discogs_url` | Direct link to the release |
 | `youtube_url` | First YouTube video from the release page |
+
+#### Weekly review runs
+
+`scripts/weekly_run.sh` does one unattended run end to end and writes `exports/review/review_YYYY-MM-DD.md`: 10 new records with YouTube and Discogs links, then sends a macOS notification. Every record it shows is new — anything in an earlier list, or already audio-scored in an earlier run, is skipped (`score.exclude_previously_shown`, `score.skip_audio_scored`) — so each week explores fresh candidates. Keep the ones you like by adding them to your Discogs wantlist: the next run re-syncs your profile, stops recommending them, and learns from them.
+
+```bash
+scripts/install_weekly.sh               # schedule it: Fridays at 18:00 (macOS launchd)
+scripts/install_weekly.sh 6 9 30        # or pick weekday (0=Sun..6=Sat), hour, minute
+launchctl kickstart gui/$(id -u)/com.discogs-ml.weekly   # run it now
+scripts/install_weekly.sh --uninstall
+```
+
+It runs on your Mac (it needs the local catalog, EffNet and your browser's YouTube cookies). If the Mac is asleep at the scheduled time it runs on wake; it can't run while shut down. Grant Chrome's keychain prompt "Always Allow" once, or unattended downloads will stall. Logs go to `DiscogsData/logs/<date>/weekly.log`.
 
 #### Configuration
 
@@ -173,7 +189,7 @@ Every tunable lives in `config/default.yaml` — override via environment variab
 | `audio.cookies_from_browser` | `chrome` | Browser to pull logged-in YouTube cookies from. Effectively required — see Requirements above. |
 | `discover.candidate_pool_limit` | 50000 | Total candidate pool size. Higher = broader pool, slower `discover`. |
 | `discover.genre` | Electronic | Hard filter on every candidate query — the entire catalog scope. |
-| `audio.top_n_final` | 20 | Rows in the final `top10_vN.csv`. |
+| `audio.top_n_final` | 10 | Records per list (`top10_vN.csv` and the review list). |
 
 Full reference for every other setting (decay rates, pool-bucket fractions, style-match thresholds, rate limits, etc.), with what raising or lowering each one does: **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
 

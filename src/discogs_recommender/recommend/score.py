@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import sqlite3
+from pathlib import Path
 from collections import defaultdict, deque
 
 import numpy as np
@@ -439,6 +440,44 @@ def select_recommendations(
 
 
 
+def _previously_shown_ids(exports_dir: Path) -> set[int]:
+    """Release ids from every earlier final list (exports/top10/top10_v*.csv)."""
+    ids: set[int] = set()
+    for path in (exports_dir / "top10").glob("top10_v*.csv"):
+        try:
+            ids.update(pd.read_csv(path, usecols=["release_id"])["release_id"].astype(int))
+        except (ValueError, OSError) as exc:
+            logger.debug("Could not read %s: %s", path, exc)
+    return ids
+
+
+def _drop_already_seen(df: pd.DataFrame, config: AppConfig) -> pd.DataFrame:
+    """Keep each run to genuinely new records.
+
+    Previously shown: anything in an earlier final list never comes back, so
+    a weekly review list is all new — liked records go on the wantlist (and
+    drop out as owned), unwanted ones simply never return.
+    Already audio-scored: those were heard and ranked in an earlier run, so
+    re-picking them spends download/embedding time re-judging the same
+    releases instead of exploring new ones.
+    """
+    sc = config.score
+    seen: dict[str, set[int]] = {}
+    if sc.exclude_previously_shown:
+        seen["previously shown"] = _previously_shown_ids(config.paths.exports_dir)
+    if sc.skip_audio_scored:
+        from discogs_recommender.audio.embed import load_embedding_cache
+
+        seen["already audio-scored"] = set(
+            load_embedding_cache(config.paths.candidate_embeddings_cache)
+        )
+    for reason, ids in seen.items():
+        before = len(df)
+        df = df[~df["release_id"].astype(int).isin(ids)].reset_index(drop=True)
+        logger.info("Dropped %s %s candidates (%s → %s)", before - len(df), reason, before, len(df))
+    return df
+
+
 def score_candidates(config: AppConfig, *, force: bool = False) -> Path:
     """Read candidates CSV, filter, select, write recommendations.
 
@@ -535,6 +574,8 @@ def score_candidates(config: AppConfig, *, force: bool = False) -> Path:
                 "Owned artist filter: %s → %s candidates", before_artist, len(df)
             )
 
+        df = _drop_already_seen(df, config)
+
         primary_artist_ids = {
             int(ids[0])
             for val in df["artist_ids"]
@@ -582,6 +623,7 @@ def score_candidates(config: AppConfig, *, force: bool = False) -> Path:
             "released",
             "affinity_score",
             "style_match_count",
+            "style_match_share",
             "preference_match_count",
             "master_id",
             "discogs_url",

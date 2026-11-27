@@ -166,6 +166,25 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     prefs_active = user_prefs is not None and not user_prefs.is_empty()
+
+    # Saved picks from config fill in whenever the wizard didn't ask about
+    # preferences (unattended/weekly runs, --no-interactive, a "no" at the
+    # prompt). An explicit wizard answer, even "none", always wins. Saved
+    # picks follow normal caching: they don't force a rebuild like a fresh
+    # wizard selection does.
+    saved = config.preferences
+    if not (wants_wizard and ask_prefs) and ask_prefs and not saved.is_empty():
+        user_prefs = UserPreferences(
+            preferred_styles=list(saved.styles),
+            preferred_countries=list(saved.countries),
+            year_from=saved.year_from,
+            year_to=saved.year_to,
+            vibe_profile_path=user_prefs.vibe_profile_path if user_prefs else None,
+        )
+        logger.info(
+            "Using saved preferences from config: %s style(s), %s country(ies), years %s-%s",
+            len(saved.styles), len(saved.countries), saved.year_from, saved.year_to,
+        )
     # Preferences change discover's output, and score is built from that
     # output, so force both so a fresh wizard selection always takes effect
     # even when their cached CSVs already exist, without forcing the (slower,

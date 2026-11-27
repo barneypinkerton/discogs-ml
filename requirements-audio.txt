@@ -1,3 +1,3 @@
 -r requirements.txt
 essentia-tensorflow>=2.1b6.dev1110
-yt-dlp>=2024.1.0
+yt-dlp[default]>=2026.11.23  # [default] adds yt-dlp-ejs (YouTube JS challenge solver); kept current at runtime by audio.auto_update_ytdlp

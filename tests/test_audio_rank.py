@@ -273,3 +273,46 @@ def test_audio_floor_of_zero_keeps_everything_ranked(
     out = rank_module.audio_rank(_pool(), config)
     assert list(out["release_id"]) == [1, 2, 3]  # no-audio release last
     assert pd.isna(out.loc[2, "audio_sim"])
+
+
+def test_shrinkage_pulls_one_track_releases_hardest() -> None:
+    rng = np.random.default_rng(2)
+    # 30 releases: true quality varies a lot between releases, tracks vary within.
+    scores = {
+        rid: rng.normal(q, 0.08, size=n)
+        for rid, (q, n) in enumerate(zip(rng.normal(0.65, 0.05, 30), [1, 6] * 15))
+    }
+    scores[999] = np.array([0.95])  # one lucky track
+    scores[998] = np.full(6, 0.95)  # six consistently great tracks
+    shrunk, k, prior = rank_module._shrink_release_scores(scores)
+    assert k > 0
+    # Same raw mean, but the six-track release keeps more of it.
+    assert shrunk[998] > shrunk[999]
+    assert prior < shrunk[999] < 0.95
+
+
+def test_no_shrinkage_when_too_few_releases_to_estimate() -> None:
+    scores = {1: np.array([0.9, 0.95]), 2: np.array([0.2])}
+    shrunk, k, _ = rank_module._shrink_release_scores(scores)
+    assert k == 0
+    assert shrunk[1] == pytest.approx(0.925)
+
+
+def test_review_list_lists_each_record_with_links(tmp_path: Path) -> None:
+    top = pd.DataFrame({
+        "release_id": [7], "artists": ['["Rithma"]'], "title": ["Water"],
+        "labels": ['["Tweekin Records"]'], "released": ["1998-01-01"], "country": ["US"],
+        "styles": ['["House", "Deep House"]'], "bucket": ["affinity"],
+        "audio_percentile": [70.0], "audio_tracks": [3],
+        "youtube_url": ["https://youtu.be/x"], "discogs_url": ["https://www.discogs.com/release/7"],
+    })
+    text = rank_module.write_review_list(top, tmp_path / "r.md").read_text()
+    assert "## 1. Rithma – Water" in text
+    assert "Tweekin Records · 1998 · US" in text
+    assert "70% of your own tracks (3 tracks heard)" in text
+    assert "[YouTube](https://youtu.be/x) · [Discogs](https://www.discogs.com/release/7)" in text
+
+
+def test_review_list_says_so_when_empty(tmp_path: Path) -> None:
+    text = rank_module.write_review_list(pd.DataFrame(), tmp_path / "r.md").read_text()
+    assert "Nothing cleared the audio floor" in text

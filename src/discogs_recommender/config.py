@@ -115,6 +115,7 @@ class AudioConfig:
     n_clusters: int = 4
     min_collection_percentile: float = 25.0
     cookies_from_browser: str = ""
+    auto_update_ytdlp: bool = True
     # have/want caps apply during the final pick, so only the handful of
     # releases actually considered for the top N get looked up.
     max_have_count: int = 600
@@ -127,6 +128,24 @@ class ScoreConfig:
     max_per_label: int = 3
     top_n_export: int = 100
     exclude_owned_artists: bool = True
+    exclude_previously_shown: bool = True
+    skip_audio_scored: bool = True
+
+
+@dataclass
+class PreferencesConfig:
+    """Saved wizard picks, used for the preference bucket whenever the wizard
+    doesn't ask (unattended/weekly runs, --no-interactive, or answering no at
+    the startup prompt). Answering the wizard always takes priority.
+    """
+
+    styles: list[str] = field(default_factory=list)
+    countries: list[str] = field(default_factory=list)
+    year_from: int | None = None
+    year_to: int | None = None
+
+    def is_empty(self) -> bool:
+        return not (self.styles or self.countries or self.year_from or self.year_to)
 
 
 @dataclass
@@ -137,13 +156,14 @@ class AppConfig:
     discover: DiscoverConfig
     score: ScoreConfig
     audio: AudioConfig
+    preferences: PreferencesConfig = field(default_factory=PreferencesConfig)
     repo_root: Path = field(default_factory=lambda: _REPO_ROOT)
     vendor_discogs_xml2db: Path = field(
         default_factory=lambda: _REPO_ROOT / "vendor" / "discogs-xml2db"
     )
 
 
-_KNOWN_SECTIONS = {"paths", "discogs", "profile", "discover", "score", "audio"}
+_KNOWN_SECTIONS = {"paths", "discogs", "profile", "discover", "score", "audio", "preferences"}
 
 
 def _to_bool(value: Any) -> bool:
@@ -161,7 +181,26 @@ def _to_bool(value: Any) -> bool:
 
 
 # Field annotations are strings under `from __future__ import annotations`.
-_COERCE = {"int": int, "float": float, "str": str, "bool": _to_bool}
+def _to_str_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [str(v) for v in value]
+
+
+def _to_optional_int(value: Any) -> int | None:
+    return None if value in (None, "") else int(value)
+
+
+_COERCE = {
+    "int": int,
+    "float": float,
+    "str": str,
+    "bool": _to_bool,
+    "list[str]": _to_str_list,
+    "int | None": _to_optional_int,
+}
 
 _T = TypeVar("_T")
 
@@ -229,4 +268,5 @@ def load_config(config_path: Path | None = None) -> AppConfig:
         discover=_section(DiscoverConfig, raw.get("discover"), "discover"),
         score=_section(ScoreConfig, raw.get("score"), "score"),
         audio=_section(AudioConfig, raw.get("audio"), "audio"),
+        preferences=_section(PreferencesConfig, raw.get("preferences"), "preferences"),
     )
