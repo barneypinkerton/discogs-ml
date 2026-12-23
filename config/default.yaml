@@ -59,8 +59,8 @@ audio:
   screen_slice_s: 20  # seconds per slice; 3x20 s fits one EffNet batch, so it costs the same (~2 s/release) as a single 30 s slice
   confirm_top_n: 40  # stage 2: re-score this many of the best screened releases on their full tracks before the floor and final ranking
   keep_audio: false  # delete downloaded audio once embedded; only embeddings are re-used (full WAVs are ~13 MB each)
-  max_have_count: 600  # applied during the final pick — walks down the audio-ranked pool until top_n_final releases pass
-  max_want_count: 600
+  max_have_count: 600  # skip releases more than this many Discogs users own: keeps picks underground. 0 = no cap
+  max_want_count: 0  # 0 = no cap. Off since 2026-12-23: being wanted is now a reason to rank a record higher (want_have_weight), not to drop it
   want_have_weight: 10  # final ranking = audio percentile + this many points per doubling of want over have on Discogs (4x as wanted as owned = +20, the reverse = -20). Favours records people want over records people already have. 0 = rank on audio alone
   cookies_from_browser: chrome  # required — YouTube now blocks most anonymous yt-dlp requests ("Sign in to confirm you're not a bot"); set to your logged-in browser (chrome/safari/firefox/etc.), or "" to disable
   auto_update_ytdlp: true  # upgrade yt-dlp (+ its YouTube challenge solver) in this venv at most once a day before downloading. YouTube changes its bot checks every few weeks; a 3-month-old yt-dlp failed every download.

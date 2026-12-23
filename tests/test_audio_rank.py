@@ -465,6 +465,26 @@ def test_zero_weight_keeps_audio_order(tmp_path: Path, monkeypatch: pytest.Monke
     assert list(out["release_id"]) == [1, 2, 3]
 
 
+def test_want_cap_off_by_default_keeps_heavily_wanted_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _minimal_config(tmp_path)
+    config.audio.top_n_final = 3
+    assert config.audio.max_want_count == 0
+    _stub_have_want(monkeypatch, {1: (100, 50, ""), 2: (50, 5000, "")})  # 2 is wanted by 5,000
+    out = rank_module.select_within_have_want_caps(_demand_pool(), config)
+    assert out.loc[0, "release_id"] == 2
+
+
+def test_have_cap_still_applies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _minimal_config(tmp_path)
+    config.audio.top_n_final = 3
+    config.audio.max_have_count = 600
+    _stub_have_want(monkeypatch, {1: (5000, 9000, ""), 2: (50, 400, "")})  # 1 owned by 5,000
+    out = rank_module.select_within_have_want_caps(_demand_pool(), config)
+    assert 1 not in set(out["release_id"])
+
+
 def test_caps_still_apply_after_demand_reranking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config = _minimal_config(tmp_path)
     config.audio.top_n_final = 3

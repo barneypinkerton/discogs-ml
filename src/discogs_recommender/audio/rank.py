@@ -320,9 +320,12 @@ def select_within_have_want_caps(
                 client, int(row["release_id"]), row.get("master_id")
             )
         checked += 1
-        if have is not None and have > ac.max_have_count:
+        # A cap of 0 means no cap. The have cap keeps picks underground (few
+        # owners); the want cap is off by default because demand is now a
+        # reason to rank a record higher, not to drop it.
+        if have is not None and ac.max_have_count > 0 and have > ac.max_have_count:
             continue
-        if want is not None and want > ac.max_want_count:
+        if want is not None and ac.max_want_count > 0 and want > ac.max_want_count:
             continue
         row = row.copy()
         row["have_count"] = have
@@ -333,7 +336,7 @@ def select_within_have_want_caps(
 
     logger.info(
         "have/want caps (have≤%s, want≤%s): %s kept after checking %s of %s ranked",
-        ac.max_have_count, ac.max_want_count, len(keep), checked, len(ranked),
+        ac.max_have_count or "off", ac.max_want_count or "off", len(keep), checked, len(ranked),
     )
     if len(keep) < ac.top_n_final:
         logger.warning(
