@@ -440,23 +440,50 @@ def select_recommendations(
 
 
 
-def _previously_shown_ids(exports_dir: Path) -> set[int]:
-    """Release ids from every earlier final list (exports/top10/top10_v*.csv)."""
-    ids: set[int] = set()
+def _previously_shown(exports_dir: Path) -> pd.DataFrame:
+    """release_id, artists, title of every release in an earlier final list."""
+    frames = []
     for path in (exports_dir / "top10").glob("top10_v*.csv"):
         try:
-            ids.update(pd.read_csv(path, usecols=["release_id"])["release_id"].astype(int))
+            t = pd.read_csv(path)
         except (ValueError, OSError) as exc:
             logger.debug("Could not read %s: %s", path, exc)
-    return ids
+            continue
+        for col in ("artists", "title"):
+            if col not in t.columns:
+                t[col] = ""
+        frames.append(t[["release_id", "artists", "title"]])
+    if not frames:
+        return pd.DataFrame(columns=["release_id", "artists", "title"])
+    return pd.concat(frames, ignore_index=True)
 
 
-def _drop_already_seen(df: pd.DataFrame, config: AppConfig) -> pd.DataFrame:
+def _name_work_key(artists: object, title: object) -> str | None:
+    """First credited artist + title, normalised: the same record across
+    pressings when there's no master to go by. None when either is missing,
+    so blank names never match each other."""
+    names = _parse_list_column(artists)
+    artist = _normalize_title(names[0] if names else "")
+    name = _normalize_title(title if isinstance(title, str) else "")
+    return f"{artist}|{name}" if artist and name else None
+
+
+def _previously_shown_ids(exports_dir: Path) -> set[int]:
+    """Release ids from every earlier final list (exports/top10/top10_v*.csv)."""
+    return set(_previously_shown(exports_dir)["release_id"].astype(int))
+
+
+def _drop_already_seen(
+    df: pd.DataFrame, config: AppConfig, conn: sqlite3.Connection | None = None
+) -> pd.DataFrame:
     """Keep each run to genuinely new records.
 
     Previously shown: anything in an earlier final list never comes back, so
     a weekly review list is all new — liked records go on the wantlist (and
-    drop out as owned), unwanted ones simply never return.
+    drop out as owned), unwanted ones simply never return. That includes
+    other pressings of the same record: matched on Discogs master (looked
+    up via *conn*), or first artist + title where there's no master. A
+    repress of an already-shown 12" reappeared three weeks later before this.
     Already audio-scored: those were heard and ranked in an earlier run, so
     re-picking them spends download/embedding time re-judging the same
     releases instead of exploring new ones.
@@ -477,6 +504,28 @@ def _drop_already_seen(df: pd.DataFrame, config: AppConfig) -> pd.DataFrame:
         before = len(df)
         df = df[~df["release_id"].astype(int).isin(ids)].reset_index(drop=True)
         logger.info("Dropped %s %s candidates (%s → %s)", before - len(df), reason, before, len(df))
+
+    if sc.exclude_previously_shown and not df.empty:
+        shown = _previously_shown(config.paths.exports_dir)
+        if not shown.empty:
+            shown_masters: set[int] = set()
+            if conn is not None:
+                lookup = release_master_ids(conn, shown["release_id"].astype(int).tolist())
+                shown_masters = {m for m in lookup.values() if m is not None}
+            shown_works = {_name_work_key(a, t) for a, t in zip(shown["artists"], shown["title"])} - {None}
+            masters = df["master_id"].map(valid_master_id) if "master_id" in df.columns else pd.Series(None, index=df.index)
+            blank = pd.Series("", index=df.index)
+            works = [
+                _name_work_key(a, t)
+                for a, t in zip(df["artists"] if "artists" in df else blank, df["title"] if "title" in df else blank)
+            ]
+            repeat = masters.isin(shown_masters) | pd.Series(works, index=df.index).isin(shown_works)
+            if repeat.any():
+                logger.info(
+                    "Dropped %s other pressings of previously shown records (%s → %s)",
+                    int(repeat.sum()), len(df), len(df) - int(repeat.sum()),
+                )
+                df = df[~repeat].reset_index(drop=True)
     return df
 
 
@@ -576,7 +625,7 @@ def score_candidates(config: AppConfig, *, force: bool = False) -> Path:
                 "Owned artist filter: %s → %s candidates", before_artist, len(df)
             )
 
-        df = _drop_already_seen(df, config)
+        df = _drop_already_seen(df, config, conn)
 
         primary_artist_ids = {
             int(ids[0])

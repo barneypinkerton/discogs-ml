@@ -354,3 +354,36 @@ def test_screened_only_releases_count_as_already_scored(tmp_path) -> None:
     save_embedding_cache(tmp_path / "candidate_screen_cache.npz", {5: np.ones((1, 4), dtype=np.float32)})
     df = pd.DataFrame({"release_id": [5, 6]})
     assert list(_drop_already_seen(df, config)["release_id"]) == [6]
+
+
+def test_other_pressings_of_shown_records_are_dropped(tmp_path) -> None:
+    import sqlite3
+    from discogs_recommender.recommend.score import _drop_already_seen
+
+    config = _minimal_config()
+    config.paths.exports_dir = tmp_path / "exports"
+    config.paths.candidate_embeddings_cache = tmp_path / "full.npz"
+    config.score.skip_audio_scored = False
+    (tmp_path / "exports" / "top10").mkdir(parents=True)
+    pd.DataFrame({"release_id": [10341], "artists": ['["Mr. C", "Robert Owens"]'],
+                  "title": ["A Thing Called Love"]}).to_csv(tmp_path / "exports/top10/top10_v15.csv", index=False)
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE release (id INTEGER, master_id INTEGER)")
+    conn.executemany("INSERT INTO release VALUES (?, ?)", [(10341, 555)])
+    df = pd.DataFrame({
+        "release_id": [1609784, 2, 3, 4],
+        "master_id": [555, 777, None, None],
+        "artists": ['["Mr. C"]', '["Someone"]', '["Mr. C"]', '["Other"]'],
+        "title": ["A Thing Called Love (Remix)", "Different", "A Thing Called Love", "New One"],
+    })
+    out = _drop_already_seen(df, config, conn)
+    # 1609784: same master; 3: no master but same first artist + title.
+    assert list(out["release_id"]) == [2, 4]
+
+
+def test_blank_names_never_count_as_the_same_record() -> None:
+    from discogs_recommender.recommend.score import _name_work_key
+
+    assert _name_work_key("[]", "") is None
+    assert _name_work_key('["Mr. C"]', None) is None
+    assert _name_work_key('["Mr. C"]', "A Thing Called Love!") == _name_work_key('["MR C"]', "a thing called love")

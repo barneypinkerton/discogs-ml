@@ -3,7 +3,7 @@
 paths:
   db_file: db/discogs.sqlite
   embeddings_dir: embeddings
-  collection_embeddings: embeddings/my_collection_embeddings.npz
+  collection_embeddings: embeddings/tech_embedz.npz  # taste profile audio is scored against: 19 hand-picked tracks (tech-embedz/), switched 2026-12-23 from embeddings/my_collection_embeddings.npz (whole MP3 collection, too broad and house-leaning)
   effnet_model: embeddings/discogs_artist_embeddings-effnet-bs64-1.pb
   exports_dir: exports
   profile_dir: profile
@@ -53,7 +53,7 @@ audio:
   max_videos_per_release: 3  # tracks downloaded per release. Scoring on the first 3 ranks releases almost exactly like all 6 (rank agreement 0.98)
   download_workers: 8  # parallel yt-dlp downloads; latency-bound, so 8 is ~1.8x faster than 4 with no throttling seen. Drop to 4 if YouTube starts refusing
   history_exclusion_runs: 0
-  n_clusters: 4
+  n_clusters: 1  # one centre for the focused 19-track tech profile (4 clusters left a 2-track cluster); use 4 with the broad collection profile
   min_collection_percentile: 25  # a release must sound at least as much like your collection as your own 25th-percentile track to make the final list; fewer than top_n_final can pass. 0 = no floor (list always filled).
   screen_slice_positions: [0.2, 0.5, 0.8]  # stage 1: score every candidate on slices this far through each track, joined into one clip. Spread slices beat one middle slice (a middle can be a breakdown): rank agreement with full tracks 0.990 vs 0.953
   screen_slice_s: 20  # seconds per slice; 3x20 s fits one EffNet batch, so it costs the same (~2 s/release) as a single 30 s slice
@@ -61,6 +61,7 @@ audio:
   keep_audio: false  # delete downloaded audio once embedded; only embeddings are re-used (full WAVs are ~13 MB each)
   max_have_count: 600  # applied during the final pick — walks down the audio-ranked pool until top_n_final releases pass
   max_want_count: 600
+  want_have_weight: 10  # final ranking = audio percentile + this many points per doubling of want over have on Discogs (4x as wanted as owned = +20, the reverse = -20). Favours records people want over records people already have. 0 = rank on audio alone
   cookies_from_browser: chrome  # required — YouTube now blocks most anonymous yt-dlp requests ("Sign in to confirm you're not a bot"); set to your logged-in browser (chrome/safari/firefox/etc.), or "" to disable
   auto_update_ytdlp: true  # upgrade yt-dlp (+ its YouTube challenge solver) in this venv at most once a day before downloading. YouTube changes its bot checks every few weeks; a 3-month-old yt-dlp failed every download.
 

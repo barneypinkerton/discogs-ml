@@ -423,3 +423,52 @@ def test_review_lists_from_the_same_day_do_not_overwrite(tmp_path: Path) -> None
     assert second.name == "review_2026-11-27_2.md"
     second.write_text("afternoon")
     assert rank_module._next_review_path(tmp_path, day).name == "review_2026-11-27_3.md"
+
+
+# ── Want/have demand ─────────────────────────────────────────────────────────
+
+def test_want_have_demand() -> None:
+    assert rank_module.want_have_demand(75, 300) == pytest.approx(np.log2(301 / 76))  # ~+2
+    assert rank_module.want_have_demand(300, 75) == pytest.approx(-np.log2(301 / 76))
+    assert rank_module.want_have_demand(None, 300) == 0  # unknown is neutral
+    assert rank_module.want_have_demand(0, 10_000) == 3  # clipped
+    assert rank_module.want_have_demand(10, 10) == 0
+
+
+def _demand_pool() -> pd.DataFrame:
+    # 1 sounds slightly better; 2 is far more wanted than owned; 3 has no counts.
+    return pd.DataFrame({
+        "release_id": [1, 2, 3], "title": ["A", "B", "C"],
+        "audio_percentile": [60.0, 55.0, 58.0],
+    })
+
+
+def test_wanted_records_outrank_slightly_better_sounding_owned_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _minimal_config(tmp_path)
+    config.audio.top_n_final = 3
+    config.audio.want_have_weight = 10
+    _stub_have_want(monkeypatch, {1: (400, 100, ""), 2: (50, 400, "")})  # (have, want, image)
+    out = rank_module.select_within_have_want_caps(_demand_pool(), config)
+    # 2: 55 + 10*log2(401/51) ≈ 84.7; 3: 58 (neutral); 1: 60 - 10*log2(401/101) ≈ 40.1
+    assert list(out["release_id"]) == [2, 3, 1]
+    assert out.loc[0, "want_have_ratio"] == pytest.approx(round(401 / 51, 2))
+
+
+def test_zero_weight_keeps_audio_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _minimal_config(tmp_path)
+    config.audio.top_n_final = 3
+    config.audio.want_have_weight = 0
+    _stub_have_want(monkeypatch, {1: (400, 100, ""), 2: (50, 400, "")})
+    out = rank_module.select_within_have_want_caps(_demand_pool(), config)
+    assert list(out["release_id"]) == [1, 2, 3]
+
+
+def test_caps_still_apply_after_demand_reranking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _minimal_config(tmp_path)
+    config.audio.top_n_final = 3
+    config.audio.max_want_count = 300
+    _stub_have_want(monkeypatch, {1: (400, 100, ""), 2: (50, 400, "")})  # 2 exceeds the want cap
+    out = rank_module.select_within_have_want_caps(_demand_pool(), config)
+    assert 2 not in set(out["release_id"])

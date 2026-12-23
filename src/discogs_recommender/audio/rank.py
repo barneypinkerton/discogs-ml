@@ -230,6 +230,54 @@ def _release_have_want(
     return have, want, image_url
 
 
+# Demand is log2((want + 1) / (have + 1)), clipped so a handful of counts
+# can't dominate: +-3 = eight times as wanted as owned, or the reverse.
+_MAX_DEMAND = 3.0
+
+
+def want_have_demand(have: float | None, want: float | None) -> float:
+    """How much more a release is wanted than owned, in doublings (0 = level).
+
+    0 when either count is unknown: missing counts are neutral, not a penalty.
+    """
+    if have is None or want is None or pd.isna(have) or pd.isna(want):
+        return 0.0
+    return float(np.clip(np.log2((want + 1) / (have + 1)), -_MAX_DEMAND, _MAX_DEMAND))
+
+
+def _rank_by_demand(
+    ranked: pd.DataFrame, config: AppConfig, client: DiscogsClient
+) -> pd.DataFrame:
+    """Fetch have/want for every row and re-rank by audio percentile plus a
+    demand bonus: audio.want_have_weight points per doubling of want over have.
+
+    Records that more people want than own are scarce and sought after;
+    records everyone already has are the opposite. Only the confirmed
+    shortlist reaches here (<= confirm_top_n rows), so fetching every row
+    costs a couple of minutes of Discogs lookups at most.
+    """
+    rows = []
+    for _, row in ranked.iterrows():
+        have, want, image_url = _release_have_want(client, int(row["release_id"]), row.get("master_id"))
+        row = row.copy()
+        row["have_count"], row["want_count"] = have, want
+        if image_url:
+            row["image_url"] = image_url
+        rows.append(row)
+    out = pd.DataFrame(rows)
+    demand = [want_have_demand(h, w) for h, w in zip(out["have_count"], out["want_count"])]
+    out["want_have_ratio"] = [
+        round((w + 1) / (h + 1), 2) if pd.notna(h) and pd.notna(w) else np.nan
+        for h, w in zip(out["have_count"], out["want_count"])
+    ]
+    out["rank_score"] = out["audio_percentile"] + config.audio.want_have_weight * np.array(demand)
+    logger.info(
+        "Re-ranked %s releases by audio percentile + %.0f points per doubling of want over have",
+        len(out), config.audio.want_have_weight,
+    )
+    return out.sort_values("rank_score", ascending=False, kind="stable").reset_index(drop=True)
+
+
 def select_within_have_want_caps(
     ranked: pd.DataFrame,
     config: AppConfig,
@@ -237,8 +285,10 @@ def select_within_have_want_caps(
 ) -> pd.DataFrame:
     """Walk down *ranked* fetching have/want, keeping rows within the caps.
 
-    Only fetches as far down the ranked list as needed to fill top_n_final,
-    so a run costs a handful of API calls rather than one per pooled candidate.
+    With audio.want_have_weight > 0 (and audio scores available), counts are
+    fetched for every row first and the list re-ranked to favour records
+    wanted more than owned (see _rank_by_demand). Otherwise it fetches only
+    as far down the ranked list as needed to fill top_n_final.
     Releases whose counts can't be fetched are kept (unknown ≠ too popular).
     """
     ac = config.audio
@@ -251,15 +301,24 @@ def select_within_have_want_caps(
         )
         return ranked.head(ac.top_n_final).reset_index(drop=True)
 
+    prefetched = ac.want_have_weight > 0 and "audio_percentile" in ranked.columns and not ranked.empty
+    if prefetched:
+        ranked = _rank_by_demand(ranked, config, client)
+
     keep: list[pd.Series] = []
     checked = 0
 
     for _, row in ranked.iterrows():
         if len(keep) >= ac.top_n_final:
             break
-        have, want, image_url = _release_have_want(
-            client, int(row["release_id"]), row.get("master_id")
-        )
+        if prefetched:
+            have, want, image_url = row.get("have_count"), row.get("want_count"), row.get("image_url", "")
+            have = None if pd.isna(have) else have
+            want = None if pd.isna(want) else want
+        else:
+            have, want, image_url = _release_have_want(
+                client, int(row["release_id"]), row.get("master_id")
+            )
         checked += 1
         if have is not None and have > ac.max_have_count:
             continue
@@ -268,7 +327,7 @@ def select_within_have_want_caps(
         row = row.copy()
         row["have_count"] = have
         row["want_count"] = want
-        if image_url:
+        if isinstance(image_url, str) and image_url:
             row["image_url"] = image_url
         keep.append(row)
 
@@ -616,6 +675,9 @@ def write_review_list(top: pd.DataFrame, path: Path, *, today: date | None = Non
         ]
         if match:
             lines += [match, ""]
+        have, want = row.get("have_count"), row.get("want_count")
+        if pd.notna(have) and pd.notna(want):
+            lines += [f"Wanted by {int(want)}, owned by {int(have)} on Discogs", ""]
         if links:
             lines += [links, ""]
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -662,8 +724,8 @@ def run_audio_rank(config: AppConfig, *, force: bool = False, profile_path: Path
         c for c in [
             "release_id", "bucket", "title", "artists", "labels", "styles",
             "country", "released", "affinity_score", "style_match_count", "preference_match_count",
-            "audio_score", "audio_percentile", "audio_sim", "audio_tracks",
-            "have_count", "want_count",
+            "rank_score", "audio_score", "audio_percentile", "audio_sim", "audio_tracks",
+            "have_count", "want_count", "want_have_ratio",
             "image_url", "discogs_url", "youtube_url",
         ]
         if c in top.columns

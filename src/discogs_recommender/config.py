@@ -136,6 +136,9 @@ class AudioConfig:
     # releases actually considered for the top N get looked up.
     max_have_count: int = 600
     max_want_count: int = 600
+    # Final ranking = audio percentile + this many points per doubling of
+    # want over have (log2 ratio, clipped to +-3). 0 = rank on audio alone.
+    want_have_weight: float = 10.0
 
 
 @dataclass
