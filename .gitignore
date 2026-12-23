@@ -29,3 +29,11 @@ data/
 *.npz
 *.pb
 candidate_audio/
+
+# Audio (personal music; never commit — the repo is public)
+tech-embedz/
+*.mp3
+*.wav
+*.flac
+*.aiff
+*.m4a
