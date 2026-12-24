@@ -41,10 +41,18 @@ status=$?
 # from earlier today), read from this run's own log lines only.
 REVIEW="$(tail -n +"$((LOG_START + 1))" "$LOG" | sed -n 's/.*Wrote review list to //p' | tail -1)"
 
+TOP10="$(tail -n +"$((LOG_START + 1))" "$LOG" | sed -n 's/.*Wrote top [0-9]* audio-ranked recommendations to //p' | tail -1)"
+
+# Email the list (or the failure) too: notifications are easy to miss. An
+# email problem is logged but never changes the run's exit status.
 if [[ $status -eq 0 && -n "$REVIEW" && -f "$REVIEW" ]]; then
   count=$(grep -c '^## ' "$REVIEW")
   notify "Discogs: $count new records to review" "Open $REVIEW"
+  "$PY" scripts/email_review.py ${TOP10:+--top10 "$TOP10"} >>"$LOG" 2>&1 \
+    || echo "WARNING: emailing the review list failed (see above)" >>"$LOG"
 else
   notify "Discogs weekly run failed" "See $LOG"
+  "$PY" scripts/email_review.py --failed "$LOG" >>"$LOG" 2>&1 \
+    || echo "WARNING: emailing the failure notice failed (see above)" >>"$LOG"
 fi
 exit $status

@@ -176,6 +176,8 @@ launchctl kickstart gui/$(id -u)/com.discogs-ml.weekly   # run it now
 scripts/install_weekly.sh --uninstall
 ```
 
+**Email.** Add `GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD` (a Google [app password](https://myaccount.google.com/apppasswords), which needs 2-Step Verification) to `.env`, and each run also emails the list as a table with YouTube/Discogs links, plus a spreadsheet with Keep?/Notes columns; a failed run emails the end of its log. `REVIEW_EMAIL_TO` sends it elsewhere (default: the same address). Test it with `.venv/bin/python scripts/email_review.py`, which emails the latest list. Without those settings, email is skipped and the run is unaffected.
+
 It runs on your Mac (it needs the local catalog, EffNet and your browser's YouTube cookies). If the Mac is asleep at the scheduled time it runs on wake; it can't run while shut down. Grant Chrome's keychain prompt "Always Allow" once, or unattended downloads will stall. Logs go to `DiscogsData/logs/<date>/weekly.log`. It makes at most one list a week: if a review list less than 6 days old exists (say from a manual run), it skips; `FORCE=1 scripts/weekly_run.sh` overrides.
 
 #### Configuration
