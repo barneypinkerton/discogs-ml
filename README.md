@@ -170,15 +170,14 @@ Wizard picks get their own **preference bucket** in `discover`: releases matchin
 `scripts/weekly_run.sh` does one unattended run end to end and writes `exports/review/review_YYYY-MM-DD.md` (`_2`, `_3`, … if a list from that day already exists): 10 new records with YouTube and Discogs links, then sends a macOS notification. Every record it shows is new — anything in an earlier list, or already audio-scored in an earlier run, is skipped (`score.exclude_previously_shown`, `score.skip_audio_scored`) — so each week explores fresh candidates. Keep the ones you like by adding them to your Discogs wantlist: the next run re-syncs your profile, stops recommending them, and learns from them.
 
 ```bash
-scripts/install_weekly.sh               # schedule it: Fridays at 18:00 (macOS launchd)
-scripts/install_weekly.sh 6 9 30        # or pick weekday (0=Sun..6=Sat), hour, minute
+scripts/install_weekly.sh               # schedule it: checks hourly and at login (macOS launchd)
 launchctl kickstart gui/$(id -u)/com.discogs-ml.weekly   # run it now
 scripts/install_weekly.sh --uninstall
 ```
 
 **Email.** Add `GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD` (a Google [app password](https://myaccount.google.com/apppasswords), which needs 2-Step Verification) to `.env`, and each run also emails the list as a table with YouTube/Discogs links, plus a spreadsheet with Keep?/Notes columns; a failed run emails the end of its log. `REVIEW_EMAIL_TO` sends it elsewhere (default: the same address). Test it with `.venv/bin/python scripts/email_review.py`, which emails the latest list. Without those settings, email is skipped and the run is unaffected.
 
-It runs on your Mac (it needs the local catalog, EffNet and your browser's YouTube cookies). If the Mac is asleep at the scheduled time it runs on wake; it can't run while shut down. Grant Chrome's keychain prompt "Always Allow" once, or unattended downloads will stall. Logs go to `DiscogsData/logs/<date>/weekly.log`. It makes at most one list a week: if a review list less than 6 days old exists (say from a manual run), it skips; `FORCE=1 scripts/weekly_run.sh` overrides.
+It runs on your Mac (it needs the local catalog, EffNet and your browser's YouTube cookies). launchd checks every hour and at login; the run happens at the **first check after Friday 18:00 when the Mac is awake and on mains power**, so a weekend away from the Mac just delays it to the next time it's plugged in. After that week's list is made it does nothing until the next Friday 18:00. It keeps the Mac awake while it runs (`caffeinate`). Grant Chrome's keychain prompt "Always Allow" once, or unattended downloads will stall. Logs go to `DiscogsData/logs/<date>/weekly.log`. `FORCE=1 scripts/weekly_run.sh` runs it now regardless.
 
 #### Configuration
 

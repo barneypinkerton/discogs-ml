@@ -1,7 +1,14 @@
 #!/bin/zsh
-# One unattended weekly run: refresh the profile, rebuild the pool and picks,
-# audio-rank, and leave a review list in exports/review/. Scheduled by
-# scripts/install_weekly.sh; safe to run by hand too.
+# The weekly run: refresh the profile, rebuild the pool and picks, audio-rank,
+# leave a review list in exports/review/ and email it.
+#
+# launchd calls this every hour (and at login; see scripts/install_weekly.sh).
+# It only does anything when a run is DUE and the Mac is on mains power:
+#   due = no review list made since the most recent Friday 18:00.
+# So the week's run happens at the first hourly check after Friday 18:00 when
+# the Mac is awake and plugged in — Friday evening, or Saturday, or Tuesday.
+# Checks that find nothing to do exit at once and write nothing.
+# FORCE=1 scripts/weekly_run.sh runs now regardless.
 set -uo pipefail
 
 REPO="${0:A:h:h}"
@@ -12,6 +19,28 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 PY="$REPO/.venv/bin/python"
 
 DATA_ROOT="$("$PY" -c 'import sys; sys.path.insert(0, "src"); from discogs_recommender.config import load_config; print(load_config().paths.data_root)')" || exit 1
+REVIEW_DIR="$DATA_ROOT/exports/review"
+
+# ── Is a run due? ─────────────────────────────────────────────────────────────
+# Start of this week = the most recent Friday 18:00 (today's, if it's past 18:00).
+week_start=$(date -j -v-fri -v18H -v0M -v0S +%s)
+(( week_start > $(date +%s) )) && week_start=$(( week_start - 7 * 86400 ))
+newest=0
+for f in "$REVIEW_DIR"/review_*.md(N); do
+  m=$(stat -f %m "$f"); (( m > newest )) && newest=$m
+done
+if [[ "${FORCE:-0}" != "1" ]]; then
+  (( newest >= week_start )) && exit 0                      # this week's list exists
+  pmset -g batt | grep -q "AC Power" || exit 0              # due, but on battery: try next hour
+fi
+
+# One run at a time, even if a manual run overlaps the hourly check.
+LOCK="$DATA_ROOT/.weekly_run.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  exit 0
+fi
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+
 TODAY="$(date +%F)"
 LOG_DIR="$DATA_ROOT/logs/$TODAY"
 mkdir -p "$LOG_DIR"
@@ -24,14 +53,6 @@ notify() {  # title, message
   /usr/bin/osascript -e "display notification \"$2\" with title \"$1\" sound name \"Glass\"" >/dev/null 2>&1 &
   disown 2>/dev/null || true
 }
-
-# One list a week: skip if a review list is less than 6 days old (e.g. a
-# manual run earlier in the week). FORCE=1 scripts/weekly_run.sh overrides.
-RECENT="$(find "$DATA_ROOT/exports/review" -name 'review_*.md' -mtime -6 2>/dev/null | head -1)"
-if [[ -n "$RECENT" && "${FORCE:-0}" != "1" ]]; then
-  echo "=== $(date): skipped, a review list from the last 6 days exists ($RECENT) ===" >>"$LOG"
-  exit 0
-fi
 
 echo "=== weekly run $(date) ===" >>"$LOG"
 LOG_START=$(wc -l <"$LOG")

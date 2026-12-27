@@ -1,12 +1,13 @@
 #!/bin/zsh
 # Install (or remove) the weekly run as a macOS LaunchAgent.
 #
-#   scripts/install_weekly.sh            # Fridays at 18:00
-#   scripts/install_weekly.sh 6 9 30     # weekday (0=Sun..6=Sat), hour, minute
+#   scripts/install_weekly.sh             # check every hour and at login
 #   scripts/install_weekly.sh --uninstall
 #
-# If the Mac is asleep at that time, launchd runs the job when it next wakes.
-# It can't run while the Mac is shut down.
+# launchd calls scripts/weekly_run.sh hourly; the script itself decides
+# whether a run is due (no list since the most recent Friday 18:00) and only
+# runs on mains power. So the week's run happens at the first check after
+# Friday 18:00 when the Mac is awake and plugged in.
 set -euo pipefail
 
 LABEL="com.discogs-ml.weekly"
@@ -21,9 +22,6 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   exit 0
 fi
 
-WEEKDAY="${1:-5}"  # Friday
-HOUR="${2:-18}"
-MINUTE="${3:-0}"
 chmod +x "$REPO/scripts/weekly_run.sh"
 mkdir -p "$HOME/Library/LaunchAgents"
 
@@ -36,12 +34,8 @@ cat >"$PLIST" <<EOF
   <key>ProgramArguments</key>
   <array><string>$REPO/scripts/weekly_run.sh</string></array>
   <key>WorkingDirectory</key><string>$REPO</string>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Weekday</key><integer>$WEEKDAY</integer>
-    <key>Hour</key><integer>$HOUR</integer>
-    <key>Minute</key><integer>$MINUTE</integer>
-  </dict>
+  <key>StartInterval</key><integer>3600</integer>
+  <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>/tmp/$LABEL.out.log</string>
   <key>StandardErrorPath</key><string>/tmp/$LABEL.err.log</string>
 </dict>
@@ -50,5 +44,5 @@ EOF
 
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
 launchctl bootstrap "$DOMAIN" "$PLIST"
-echo "Installed $LABEL: weekday $WEEKDAY at $(printf '%02d:%02d' "$HOUR" "$MINUTE")"
+echo "Installed $LABEL: checks hourly and at login; runs once a week (after Fri 18:00, on mains power)"
 echo "Run it now with:  launchctl kickstart $DOMAIN/$LABEL"
