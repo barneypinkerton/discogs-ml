@@ -18,7 +18,11 @@ mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/weekly.log"
 
 notify() {  # title, message
-  /usr/bin/osascript -e "display notification \"$2\" with title \"$1\" sound name \"Glass\"" >/dev/null 2>&1 || true
+  # Backgrounded and never waited on: when the Mac is in a "dark wake" (lid
+  # shut or screen off), osascript can hang indefinitely. On 25 Dec that hung
+  # the script before the email step until the Mac was restarted.
+  /usr/bin/osascript -e "display notification \"$2\" with title \"$1\" sound name \"Glass\"" >/dev/null 2>&1 &
+  disown 2>/dev/null || true
 }
 
 # One list a week: skip if a review list is less than 6 days old (e.g. a
@@ -34,7 +38,10 @@ LOG_START=$(wc -l <"$LOG")
 # --force rebuilds every stage: sync_profile re-reads the wantlist (so keepers
 # drop out), discover/score draw a fresh pool. Saved preferences come from
 # config/default.yaml since the run is non-interactive.
-"$PY" main.py --through audio_rank --force --no-interactive >>"$LOG" 2>&1
+# caffeinate -i stops the Mac idle-sleeping mid-run. launchd can start the
+# job in a brief maintenance wake; without this the run only progressed in
+# ~45 s bursts every 15 min and took 5.5 hours on 25 Dec.
+/usr/bin/caffeinate -i "$PY" main.py --through audio_rank --force --no-interactive >>"$LOG" 2>&1
 status=$?
 
 # The list this run wrote (named review_<date>.md, or _2, _3 if one exists
@@ -45,14 +52,16 @@ TOP10="$(tail -n +"$((LOG_START + 1))" "$LOG" | sed -n 's/.*Wrote top [0-9]* aud
 
 # Email the list (or the failure) too: notifications are easy to miss. An
 # email problem is logged but never changes the run's exit status.
+# Email first, then the (fire-and-forget) notification.
 if [[ $status -eq 0 && -n "$REVIEW" && -f "$REVIEW" ]]; then
   count=$(grep -c '^## ' "$REVIEW")
-  notify "Discogs: $count new records to review" "Open $REVIEW"
-  "$PY" scripts/email_review.py ${TOP10:+--top10 "$TOP10"} >>"$LOG" 2>&1 \
+  /usr/bin/caffeinate -i "$PY" scripts/email_review.py ${TOP10:+--top10 "$TOP10"} >>"$LOG" 2>&1 \
     || echo "WARNING: emailing the review list failed (see above)" >>"$LOG"
+  notify "Discogs: $count new records to review" "Open $REVIEW"
 else
-  notify "Discogs weekly run failed" "See $LOG"
-  "$PY" scripts/email_review.py --failed "$LOG" >>"$LOG" 2>&1 \
+  /usr/bin/caffeinate -i "$PY" scripts/email_review.py --failed "$LOG" >>"$LOG" 2>&1 \
     || echo "WARNING: emailing the failure notice failed (see above)" >>"$LOG"
+  notify "Discogs weekly run failed" "See $LOG"
 fi
+echo "=== finished $(date) (exit $status) ===" >>"$LOG"
 exit $status
