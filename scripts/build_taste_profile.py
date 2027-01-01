@@ -1,16 +1,16 @@
-"""Build EffNet taste-profile embeddings from your local music collection.
+"""Build the taste profile: EffNet embeddings of a folder of tracks you choose.
 
 Usage:
-    python scripts/build_collection_profile.py --mp3-dir /path/to/music [--force]
+    python scripts/build_taste_profile.py --music-dir tech-embedz [--force]
 
 Reads every .mp3/.wav/.flac/.aiff/.m4a file in the given directory, runs
 Essentia EffNet on each, mean-pools frame embeddings into one vector per track,
-computes a centroid across all tracks, and writes:
+computes a centroid across all tracks, and writes the taste profile that
+audio_rank scores candidates against (config paths.taste_profile, by default
+$DISCOGS_DATA_ROOT/embeddings/tech_embedz.npz).
 
-    $DISCOGS_DATA_ROOT/embeddings/my_collection_embeddings.npz
-
-Run this once, then re-run `python main.py audio_rank --force` to pick up
-the updated profile whenever you add new tracks.
+Re-run it with --force whenever you add or remove tracks; the next weekly run
+picks up the new profile. (Formerly build_collection_profile.py.)
 
 Prerequisites:
     pip install -r requirements-audio.txt
@@ -34,7 +34,7 @@ from discogs_recommender.config import load_config
 # set in .env is honoured; reading the env var directly here missed .env.
 _PATHS = load_config().paths
 DEFAULT_MODEL_PATH = _PATHS.effnet_model
-DEFAULT_SAVE_PATH = _PATHS.collection_embeddings
+DEFAULT_SAVE_PATH = _PATHS.taste_profile
 
 
 def main() -> None:
@@ -43,10 +43,11 @@ def main() -> None:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
-        "--mp3-dir",
+        "--music-dir", "--mp3-dir",
+        dest="mp3_dir",
         type=Path,
         required=True,
-        help="Directory containing your MP3/WAV/FLAC collection",
+        help="Folder of tracks that define your taste (MP3/WAV/FLAC/AIFF/M4A)",
     )
     parser.add_argument(
         "--model",
@@ -58,7 +59,7 @@ def main() -> None:
         "--output",
         type=Path,
         default=DEFAULT_SAVE_PATH,
-        help="Where to write my_collection_embeddings.npz",
+        help="Where to write the profile (default: config paths.taste_profile)",
     )
     parser.add_argument(
         "--force",
@@ -69,7 +70,7 @@ def main() -> None:
 
     mp3_dir = args.mp3_dir.expanduser().resolve()
     if not mp3_dir.is_dir():
-        print(f"ERROR: --mp3-dir does not exist: {mp3_dir}")
+        print(f"ERROR: --music-dir does not exist: {mp3_dir}")
         sys.exit(1)
 
     from discogs_recommender.audio.embed import build_vibe_profile

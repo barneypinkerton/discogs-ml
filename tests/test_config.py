@@ -12,7 +12,7 @@ from discogs_recommender.config import (
     AudioConfig,
     DiscoverConfig,
     ProfileConfig,
-    ScoreConfig,
+    SelectConfig,
     _DEFAULT_CONFIG,
     load_config,
 )
@@ -34,7 +34,7 @@ def test_empty_yaml_gives_dataclass_defaults(tmp_path: Path) -> None:
     cfg = load_config(_write(tmp_path, {}))
     assert cfg.profile == ProfileConfig()
     assert cfg.discover == DiscoverConfig()
-    assert cfg.score == ScoreConfig()
+    assert cfg.select == SelectConfig()
     assert cfg.audio == AudioConfig()
     assert cfg.paths.db_path == tmp_path / "data" / "db" / "discogs.sqlite"
 
@@ -48,14 +48,14 @@ def test_default_yaml_has_no_unknown_keys(caplog: pytest.LogCaptureFixture) -> N
 def test_unknown_keys_and_sections_warn(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    raw = {"score": {"max_per_lable": 9}, "label_graph": {}, "paths": {"csv_dir": "csv"}}
+    raw = {"select": {"max_per_lable": 9}, "label_graph": {}, "paths": {"csv_dir": "csv"}}
     with caplog.at_level(logging.WARNING, logger="discogs_recommender.config"):
         cfg = load_config(_write(tmp_path, raw))
     messages = " ".join(r.getMessage() for r in caplog.records)
-    assert "score.max_per_lable" in messages
+    assert "select.max_per_lable" in messages
     assert "'label_graph'" in messages
     assert "paths.csv_dir" in messages
-    assert cfg.score.max_per_label == ScoreConfig().max_per_label
+    assert cfg.select.max_per_label == SelectConfig().max_per_label
 
 
 def test_values_are_coerced_to_field_types(tmp_path: Path) -> None:
@@ -70,8 +70,8 @@ def test_values_are_coerced_to_field_types(tmp_path: Path) -> None:
 
 
 def test_invalid_value_names_the_key(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="score.top_n_export"):
-        load_config(_write(tmp_path, {"score": {"top_n_export": "lots"}}))
+    with pytest.raises(ValueError, match="select.top_n_export"):
+        load_config(_write(tmp_path, {"select": {"top_n_export": "lots"}}))
 
 
 def test_token_cannot_come_from_yaml(
@@ -95,3 +95,17 @@ def test_preferences_section_loads_lists_and_years(tmp_path: Path) -> None:
 
 def test_no_preferences_section_means_none(tmp_path: Path) -> None:
     assert load_config(_write(tmp_path, {})).preferences.is_empty()
+
+
+def test_old_names_in_a_config_file_still_load(tmp_path: Path) -> None:
+    """Renamed settings: an older config file keeps working."""
+    raw = {
+        "score": {"top_n_export": 123},
+        "paths": {"collection_embeddings": "embeddings/old.npz", "recommendations_file": "exports/old.csv"},
+        "audio": {"min_collection_percentile": 40},
+    }
+    cfg = load_config(_write(tmp_path, raw))
+    assert cfg.select.top_n_export == 123
+    assert cfg.paths.taste_profile.name == "old.npz"
+    assert cfg.paths.shortlist_file.name == "old.csv"
+    assert cfg.audio.min_profile_percentile == 40

@@ -14,7 +14,7 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from discogs_recommender.config import load_config
-from discogs_recommender.pipeline import STAGES, list_stages, run_stage
+from discogs_recommender.pipeline import STAGES, canonical_stage, list_stages, run_stage
 from discogs_recommender.ui.preferences import UserPreferences
 
 logger = logging.getLogger(__name__)
@@ -123,6 +123,7 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if args.through:
+        args.through = canonical_stage(args.through)
         if args.through not in STAGES:
             parser.error(
                 f"argument --through: invalid choice: {args.through!r} "
@@ -131,6 +132,7 @@ def main(argv: list[str] | None = None) -> None:
         idx = STAGES.index(args.through)
         stages_to_run = STAGES[: idx + 1]
     elif args.stage:
+        args.stage = canonical_stage(args.stage)
         if args.stage not in STAGES:
             parser.error(
                 f"invalid stage: {args.stage!r} (choose from {', '.join(STAGES)})"
@@ -189,10 +191,10 @@ def main(argv: list[str] | None = None) -> None:
     # output, so force both so a fresh wizard selection always takes effect
     # even when their cached CSVs already exist, without forcing the (slower,
     # API-bound) sync_profile/audio_rank stages too.
-    prefs_forced_stages = {"discover", "score"}
+    prefs_forced_stages = {"discover", "select"}
     if prefs_active:
         logger.info(
-            "Preferences active — forcing discover/score to regenerate even if cached "
+            "Preferences active — forcing discover/select to regenerate even if cached "
             "(use plain --force to also rebuild other stages)"
         )
 

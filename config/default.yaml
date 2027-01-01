@@ -3,13 +3,13 @@
 paths:
   db_file: db/discogs.sqlite
   embeddings_dir: embeddings
-  collection_embeddings: embeddings/tech_embedz.npz  # taste profile audio is scored against: 19 hand-picked tracks (tech-embedz/), switched 2026-12-23 from embeddings/my_collection_embeddings.npz (whole MP3 collection, too broad and house-leaning)
+  taste_profile: embeddings/tech_embedz.npz  # taste profile audio is scored against: 19 hand-picked tracks (tech-embedz/), switched 2026-12-23 from embeddings/my_collection_embeddings.npz (whole MP3 collection, too broad and house-leaning)
   effnet_model: embeddings/discogs_artist_embeddings-effnet-bs64-1.pb
   exports_dir: exports
   profile_dir: profile
   profile_releases: profile/releases.json
   candidates_file: exports/candidates.csv
-  recommendations_file: exports/recommendations.csv
+  shortlist_file: exports/shortlist.csv  # select's output: the candidates audio_rank listens to
   candidate_audio_dir: candidate_audio
 
 discogs:
@@ -38,7 +38,7 @@ discover:
   genre: Electronic
   sql_batch_size: 500
 
-score:
+select:  # picks the shortlist of candidates for audio_rank (formerly 'score')
   max_per_artist: 2
   max_per_label: 3
   top_n_export: 500  # candidates handed to audio_rank. All are screened on 30s excerpts and the best confirm_top_n re-scored on full tracks, so this drives audio_rank's runtime (500 ≈ 45 min)
@@ -54,7 +54,7 @@ audio:
   download_workers: 8  # parallel yt-dlp downloads; latency-bound, so 8 is ~1.8x faster than 4 with no throttling seen. Drop to 4 if YouTube starts refusing
   history_exclusion_runs: 0
   n_clusters: 1  # one centre for the focused 19-track tech profile (4 clusters left a 2-track cluster); use 4 with the broad collection profile
-  min_collection_percentile: 25  # a release must sound at least as much like your collection as your own 25th-percentile track to make the final list; fewer than top_n_final can pass. 0 = no floor (list always filled).
+  min_profile_percentile: 25  # a release must sound at least as much like your taste profile as its own 25th-percentile track to make the final list; fewer than top_n_final can pass. 0 = no floor (list always filled).
   screen_slice_positions: [0.2, 0.5, 0.8]  # stage 1: score every candidate on slices this far through each track, joined into one clip. Spread slices beat one middle slice (a middle can be a breakdown): rank agreement with full tracks 0.990 vs 0.953
   screen_slice_s: 20  # seconds per slice; 3x20 s fits one EffNet batch, so it costs the same (~2 s/release) as a single 30 s slice
   confirm_top_n: 40  # stage 2: re-score this many of the best screened releases on their full tracks before the floor and final ranking

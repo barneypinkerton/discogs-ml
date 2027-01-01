@@ -1,4 +1,4 @@
-"""Re-rank top-100 metadata recommendations using audio embedding similarity."""
+"""Rank the shortlist by how it sounds (plus want/have demand) and pick the final list."""
 
 from __future__ import annotations
 
@@ -367,7 +367,7 @@ def audio_rank(
          track scores per release, pulling releases with few tracks towards
          the run mean (see _shrink_release_scores); express it as a
          percentile of how your own tracks score.
-      5. Drop releases below audio.min_collection_percentile, rank the rest
+      5. Drop releases below audio.min_profile_percentile, rank the rest
          by score, and apply the have/want caps.
 
     Metadata signals are deliberately not blended in: each bucket's signal is
@@ -434,7 +434,7 @@ def audio_rank(
         )
         return select_within_have_want_caps(df, config, client)
 
-    active_profile = profile_path or config.paths.collection_embeddings
+    active_profile = profile_path or config.paths.taste_profile
     if profile_path:
         logger.info("Using custom vibe profile: %s", profile_path)
     taste = _load_taste_profile(active_profile, n_clusters=ac.n_clusters)
@@ -494,7 +494,7 @@ def audio_rank(
     )
 
     df = df.copy()
-    if ac.min_collection_percentile > 0:
+    if ac.min_profile_percentile > 0:
         # Only the confirmed shortlist competes for the final list.
         df = df[df["release_id"].astype(int).isin(set(shortlist))]
 
@@ -511,11 +511,11 @@ def audio_rank(
     raw_percentile = df["audio_sim"].map(lambda s: np.nan if pd.isna(s) else _pct(s))
 
     # Keep only releases that sound at least as much like the collection as
-    # your own min_collection_percentile-th track. Ranking alone always fills
+    # your own min_profile_percentile-th track. Ranking alone always fills
     # the list, however poor the matches; this lets a weak run come back
     # short instead. Releases with no audio can't be vouched for, so they're
     # out too (0 disables the floor and keeps them, ranked last).
-    min_pct = ac.min_collection_percentile
+    min_pct = ac.min_profile_percentile
     has_audio = df["audio_sim"].notna()
     if min_pct > 0:
         # Both the raw and the shrunk score must clear the floor: shrinking
@@ -536,7 +536,7 @@ def audio_rank(
         if len(pool) < ac.top_n_final:
             logger.warning(
                 "Only %s releases clear the audio floor (wanted %s) — the list will "
-                "be shorter. Lower audio.min_collection_percentile to admit weaker "
+                "be shorter. Lower audio.min_profile_percentile to admit weaker "
                 "matches.",
                 len(pool), ac.top_n_final,
             )
@@ -689,18 +689,18 @@ def write_review_list(top: pd.DataFrame, path: Path, *, today: date | None = Non
 
 
 def run_audio_rank(config: AppConfig, *, force: bool = False, profile_path: Path | None = None) -> Path:
-    """Read recommendations.csv, run audio ranking, write a versioned top10 CSV."""
-    in_path = config.paths.recommendations_file
+    """Read the shortlist (select's output), run audio ranking, write a versioned top10 CSV."""
+    in_path = config.paths.shortlist_file
 
     if not in_path.is_file():
         raise FileNotFoundError(
-            f"Recommendations not found at {in_path}. Run: python main.py score"
+            f"Shortlist not found at {in_path}. Run: python main.py select"
         )
 
     out_path = _next_top10_path(config.paths.exports_dir)
 
     df = pd.read_csv(in_path)
-    logger.info("Loaded %s recommendations for audio ranking", len(df))
+    logger.info("Loaded a shortlist of %s for audio ranking", len(df))
 
     n_history = config.audio.history_exclusion_runs
     if n_history > 0:
@@ -717,7 +717,7 @@ def run_audio_rank(config: AppConfig, *, force: bool = False, profile_path: Path
             if len(df) < config.audio.top_n_final:
                 logger.warning(
                     "Only %s candidates remain after history exclusion — "
-                    "reduce history_exclusion_runs or run score stage again",
+                    "reduce history_exclusion_runs or run the select stage again",
                     len(df),
                 )
 

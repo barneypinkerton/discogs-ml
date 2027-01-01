@@ -49,19 +49,24 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> dict:
     return calls
 
 
-def test_score_alone_never_asks_for_preferences(recorded: dict) -> None:
-    cli.main(["score", "--interactive"])
+def test_select_alone_never_asks_for_preferences(recorded: dict) -> None:
+    cli.main(["select", "--interactive"])
     assert recorded["wizard"] == []
-    assert recorded["stages"] == [("score", False)]
+    assert recorded["stages"] == [("select", False)]
 
 
-def test_discover_asks_for_preferences_and_forces_score(recorded: dict) -> None:
-    cli.main(["--through", "score", "--interactive"])
+def test_old_stage_name_score_still_works(recorded: dict) -> None:
+    cli.main(["score", "--no-interactive"])
+    assert recorded["stages"] == [("select", False)]
+
+
+def test_discover_asks_for_preferences_and_forces_select(recorded: dict) -> None:
+    cli.main(["--through", "select", "--interactive"])
     assert recorded["wizard"] == [{"ask_prefs": True, "ask_vibe": False}]
     assert recorded["stages"] == [
         ("sync_profile", False),
         ("discover", True),
-        ("score", True),
+        ("select", True),
     ]
 
 
@@ -69,7 +74,7 @@ def test_saved_preferences_used_for_unattended_runs(recorded: dict) -> None:
     recorded["config"].preferences = PreferencesConfig(
         styles=["UK Garage"], countries=["Spain"], year_from=1995, year_to=2008
     )
-    cli.main(["--through", "score", "--no-interactive"])
+    cli.main(["--through", "select", "--no-interactive"])
     assert recorded["wizard"] == []
     prefs = recorded["prefs"]
     assert prefs.preferred_styles == ["UK Garage"] and prefs.preferred_countries == ["Spain"]
@@ -80,5 +85,5 @@ def test_saved_preferences_used_for_unattended_runs(recorded: dict) -> None:
 
 def test_wizard_answer_beats_saved_preferences(recorded: dict) -> None:
     recorded["config"].preferences = PreferencesConfig(countries=["Spain"])
-    cli.main(["--through", "score", "--interactive"])
+    cli.main(["--through", "select", "--interactive"])
     assert recorded["prefs"].preferred_countries == ["Italy"]  # from the fake wizard

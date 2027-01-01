@@ -1,4 +1,6 @@
-"""Filter and select candidates into the recommendation pool.
+"""Select the shortlist of candidates that audio_rank will listen to.
+
+(Formerly the "score" stage; it picks under caps and dedup, it computes no score.)
 
 Local-only: no Discogs API calls. Each bucket keeps the ranking signal its own
 discovery query produced (affinity_score for affinity, style_match_count for
@@ -220,7 +222,7 @@ class _CapTracker:
         alias_map: dict[int, int] | None,
         label_canonical_map: dict[int, int] | None,
     ) -> None:
-        self.sc = config.score
+        self.sc = config.select
         self.alias_map = alias_map or {}
         self.label_canonical_map = label_canonical_map or {}
         self.artist_counts: dict[int | str, int] = {}
@@ -339,7 +341,7 @@ def preference_tier_quotas(
     return quotas
 
 
-def select_recommendations(
+def select_shortlist(
     df: pd.DataFrame,
     config: AppConfig,
     conn: sqlite3.Connection | None = None,
@@ -370,7 +372,7 @@ def select_recommendations(
                 picks.append(row)
         return picks
 
-    target = config.score.top_n_export
+    target = config.select.top_n_export
     if "bucket" not in ranked.columns:
         return pd.DataFrame(_pick(ranked, target)).reset_index(drop=True)
 
@@ -488,7 +490,7 @@ def _drop_already_seen(
     re-picking them spends download/embedding time re-judging the same
     releases instead of exploring new ones.
     """
-    sc = config.score
+    sc = config.select
     seen: dict[str, set[int]] = {}
     if sc.exclude_previously_shown:
         seen["previously shown"] = _previously_shown_ids(config.paths.exports_dir)
@@ -529,8 +531,8 @@ def _drop_already_seen(
     return df
 
 
-def score_candidates(config: AppConfig, *, force: bool = False) -> Path:
-    """Read candidates CSV, filter, select, write recommendations.
+def select_candidates(config: AppConfig, *, force: bool = False) -> Path:
+    """Read candidates CSV, filter, select, write the shortlist.
 
     Purely local: no Discogs API calls. Each bucket keeps the ranking signal
     its own query produced (affinity_score / style_match_count); have/want
@@ -538,7 +540,7 @@ def score_candidates(config: AppConfig, *, force: bool = False) -> Path:
     a handful of releases actually need them.
     """
     in_path = config.paths.candidates_file
-    out_path = config.paths.recommendations_file
+    out_path = config.paths.shortlist_file
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     if not in_path.is_file():
@@ -548,7 +550,7 @@ def score_candidates(config: AppConfig, *, force: bool = False) -> Path:
 
     if out_path.is_file() and not force:
         logger.info(
-            "Recommendations exist at %s (use --force to rebuild)", out_path
+            "Shortlist exists at %s (use --force to rebuild)", out_path
         )
         return out_path
 
@@ -606,7 +608,7 @@ def score_candidates(config: AppConfig, *, force: bool = False) -> Path:
         # discover already applies this in SQL; this repeat is a safety net
         # for a candidates.csv cached before that change (or a profile synced
         # since), and normally removes nothing.
-        if config.score.exclude_owned_artists and profile:
+        if config.select.exclude_owned_artists and profile:
             owned_artist_ids: set[int] = {
                 int(aid)
                 for row in profile
@@ -651,10 +653,10 @@ def score_candidates(config: AppConfig, *, force: bool = False) -> Path:
             len(primary_label_ids),
             len(set(label_canonical_map.values())),
         )
-        top = select_recommendations(
+        top = select_shortlist(
             df, config, conn, alias_map=alias_map, label_canonical_map=label_canonical_map
         )
-        logger.info("Selected %s final recommendations", len(top))
+        logger.info("Selected a shortlist of %s", len(top))
     finally:
         conn.close()
 
@@ -682,5 +684,5 @@ def score_candidates(config: AppConfig, *, force: bool = False) -> Path:
         if c in top.columns
     ]
     top[export_cols].to_csv(out_path, index=False)
-    logger.info("Wrote top %s recommendations to %s", len(top), out_path)
+    logger.info("Wrote shortlist of %s to %s", len(top), out_path)
     return out_path

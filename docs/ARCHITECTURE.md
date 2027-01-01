@@ -5,8 +5,8 @@
 ```text
 Discogs API → profile/releases.json
 Discogs dumps → discogs-xml2db (vendored ETL, not in-repo) → CSV → SQLite
-profile + SQLite → exports/candidates.csv → exports/recommendations.csv
-recommendations.csv + local MP3 collection embeddings → exports/top10/top10_vN.csv
+profile + SQLite → exports/candidates.csv → exports/shortlist.csv
+shortlist.csv + taste-profile embeddings → exports/top10/top10_vN.csv (+ review list, email)
 ```
 
 ## Pipeline stages
@@ -17,7 +17,7 @@ recommendations.csv + local MP3 collection embeddings → exports/top10/top10_vN
 |-------|--------|--------|--------|
 | `sync_profile` | `profile/sync.py` | `profile/releases.json` | Done |
 | `discover` | `recommend/discover.py` | `exports/candidates.csv` | Done |
-| `score` | `recommend/score.py` | `exports/recommendations.csv` | Done |
+| `select` | `recommend/select.py` | `exports/shortlist.csv` | Done |
 | `audio_rank` | `audio/fetch.py`, `audio/embed.py`, `audio/rank.py` | `exports/top10/top10_vN.csv` (versioned, one file per run) | Done |
 
 ## Buckets
@@ -30,12 +30,12 @@ recommendations.csv + local MP3 collection embeddings → exports/top10/top10_vN
 | `discovery` | Releases matching the styles present in your collection/wantlist, with no artist/label link required | `style_match_count` |
 | `preference` | Wizard-supplied styles/countries/years — deliberately things your collection does *not* already point at | `preference_match_count`, full matches first (`preference_full_match_share` can reserve slots for partial matches) |
 
-Signals are never blended into a single score. `score` fills each bucket's quota independently, sharing artist/label cap and master/work dedup state across all of them (`_CapTracker`), and backfills from other buckets if one underfills. `audio_rank` then ranks the whole pool by audio similarity with no bucket quotas.
+Signals are never blended into a single score. `select` fills each bucket's quota independently, sharing artist/label cap and master/work dedup state across all of them (`_CapTracker`), and backfills from other buckets if one underfills. `audio_rank` then ranks the whole pool by audio similarity with no bucket quotas.
 
 Two ordering rules run in opposite directions and are easy to confuse:
 
 - **Attribution** (`discover`): a release qualifying for several buckets is assigned to the *narrowest* — preference, then discovery, then affinity.
-- **Selection** (`score`): buckets pick in *confidence* order — affinity, then discovery, then preference — so the collection-derived pick claims a contested cap slot.
+- **Selection** (`select`): buckets pick in *confidence* order — affinity, then discovery, then preference — so the collection-derived pick claims a contested cap slot.
 
 Within a bucket, ties on its ranking signal (common, since style-match counts and preference tiers take few distinct values) are broken by a fixed pseudo-random shuffle of release ids, not by release date — so picks spread across years in proportion to the catalogue, and identical inputs give identical picks.
 
@@ -45,22 +45,22 @@ Label-family expansion (parents, sublabels, siblings) reads `label.parent_id` st
 
 The Discogs dump → SQLite ETL (`export_csv` / `load_sqlite`) is not implemented in this repo — it's handled by the vendored `vendor/discogs-xml2db` tool, run separately per the dump-import instructions in that submodule.
 
-The one-time collection taste profile (`my_collection_embeddings.npz`, built from a local MP3/WAV/FLAC folder via `scripts/build_collection_profile.py`) is a prerequisite for `audio_rank` but is not itself a pipeline stage.
+The taste profile (`paths.taste_profile`, default `embeddings/tech_embedz.npz`, built from a folder of hand-picked tracks via `scripts/build_taste_profile.py`) is a prerequisite for `audio_rank` but is not itself a pipeline stage. The `score` stage was renamed `select` in January 2027; the old name still works on the command line and in config files.
 
 ## Run full pipeline
 
 ```bash
 source .venv/bin/activate
 cp .env.example .env   # set DISCOGS_USER_TOKEN, DISCOGS_USERNAME
-python main.py --through score
-python main.py audio_rank   # requires my_collection_embeddings.npz — see README "Step 1"
+python main.py --through select
+python main.py audio_rank   # requires the taste profile (paths.taste_profile) — see README "Step 1"
 ```
 
 Outputs:
 
 - `~/DiscogsData/profile/releases.json`
 - `~/DiscogsData/exports/candidates.csv`
-- `~/DiscogsData/exports/recommendations.csv`
+- `~/DiscogsData/exports/shortlist.csv`
 - `~/DiscogsData/exports/top10/top10_vN.csv`
 
 ## Archive reference

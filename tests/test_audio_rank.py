@@ -14,7 +14,7 @@ from discogs_recommender.config import (
     DiscoverConfig,
     PathsConfig,
     ProfileConfig,
-    ScoreConfig,
+    SelectConfig,
 )
 import discogs_recommender.audio.rank as rank_module
 
@@ -24,14 +24,14 @@ def _minimal_config(tmp_path: Path) -> AppConfig:
         data_root=tmp_path,
         db_path=tmp_path / "db.sqlite",
         embeddings_dir=tmp_path / "embeddings",
-        collection_embeddings=tmp_path / "c.npz",
+        taste_profile=tmp_path / "c.npz",
         candidate_embeddings_cache=tmp_path / "candidate_cache.npz",
         effnet_model=tmp_path / "m.pb",
         exports_dir=tmp_path / "exports",
         profile_dir=tmp_path / "profile",
         profile_releases=tmp_path / "profile" / "releases.json",
         candidates_file=tmp_path / "exports" / "candidates.csv",
-        recommendations_file=tmp_path / "exports" / "recs.csv",
+        shortlist_file=tmp_path / "exports" / "recs.csv",
         candidate_audio_dir=tmp_path / "audio",
     )
     return AppConfig(
@@ -39,7 +39,7 @@ def _minimal_config(tmp_path: Path) -> AppConfig:
         discogs=DiscogsApiConfig(user_token="x", username="y"),
         profile=ProfileConfig(),
         discover=DiscoverConfig(),
-        score=ScoreConfig(),
+        select=SelectConfig(),
         audio=AudioConfig(top_n_final=2),
     )
 
@@ -229,10 +229,10 @@ def _audio_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, floor: float
     config = _minimal_config(tmp_path)
     config.audio.n_clusters = 1
     config.audio.top_n_final = 3
-    config.audio.min_collection_percentile = floor
+    config.audio.min_profile_percentile = floor
     rng = np.random.default_rng(1)
     own = np.column_stack([np.ones(40), rng.normal(0, 0.3, 40)]).astype(np.float32)
-    np.savez(config.paths.collection_embeddings, embeddings=own)
+    np.savez(config.paths.taste_profile, embeddings=own)
 
     candidates = {
         1: np.array([[1.0, 0.05], [1.0, -0.05]], dtype=np.float32),
@@ -347,11 +347,11 @@ def _two_stage_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, keep_
     config.audio.n_clusters = 1
     config.audio.top_n_final = 3
     config.audio.confirm_top_n = 2
-    config.audio.min_collection_percentile = 0
+    config.audio.min_profile_percentile = 0
     config.audio.keep_audio = keep_audio
     rng = np.random.default_rng(3)
     own = np.column_stack([np.ones(40), rng.normal(0, 0.3, 40)]).astype(np.float32)
-    np.savez(config.paths.collection_embeddings, embeddings=own)
+    np.savez(config.paths.taste_profile, embeddings=own)
 
     excerpt = {1: [[1.0, 0.0]], 2: [[1.0, 0.1]], 3: [[1.0, 0.5]]}
     full = {1: [[1.0, 0.4]], 2: [[1.0, 0.0]], 3: [[1.0, 0.0]]}

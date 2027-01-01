@@ -57,7 +57,7 @@ notify() {  # title, message
 echo "=== weekly run $(date) ===" >>"$LOG"
 LOG_START=$(wc -l <"$LOG")
 # --force rebuilds every stage: sync_profile re-reads the wantlist (so keepers
-# drop out), discover/score draw a fresh pool. Saved preferences come from
+# drop out), discover/select draw a fresh pool. Saved preferences come from
 # config/default.yaml since the run is non-interactive.
 # caffeinate -i stops the Mac idle-sleeping mid-run. launchd can start the
 # job in a brief maintenance wake; without this the run only progressed in

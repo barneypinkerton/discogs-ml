@@ -34,14 +34,14 @@ class PathsConfig:
     data_root: Path
     db_path: Path
     embeddings_dir: Path
-    collection_embeddings: Path
+    taste_profile: Path
     candidate_embeddings_cache: Path
     effnet_model: Path
     exports_dir: Path
     profile_dir: Path
     profile_releases: Path
     candidates_file: Path
-    recommendations_file: Path
+    shortlist_file: Path
     candidate_audio_dir: Path
     # Excerpt (screening) embeddings, kept apart from full-track ones in
     # candidate_embeddings_cache so the two are never mixed. Optional so
@@ -59,8 +59,8 @@ class PathsConfig:
 _PATH_DEFAULTS: dict[str, tuple[str, str, str | None]] = {
     "db_path": ("db_file", "db/discogs.sqlite", "DISCOGS_DB_PATH"),
     "embeddings_dir": ("embeddings_dir", "embeddings", None),
-    "collection_embeddings": (
-        "collection_embeddings", "embeddings/my_collection_embeddings.npz", None
+    "taste_profile": (
+        "taste_profile", "embeddings/tech_embedz.npz", None
     ),
     "candidate_embeddings_cache": (
         "candidate_embeddings_cache", "embeddings/candidate_embeddings_cache.npz", None
@@ -72,8 +72,8 @@ _PATH_DEFAULTS: dict[str, tuple[str, str, str | None]] = {
     "profile_dir": ("profile_dir", "profile", None),
     "profile_releases": ("profile_releases", "profile/releases.json", None),
     "candidates_file": ("candidates_file", "exports/candidates.csv", None),
-    "recommendations_file": (
-        "recommendations_file", "exports/recommendations.csv", None
+    "shortlist_file": (
+        "shortlist_file", "exports/shortlist.csv", None
     ),
     "candidate_audio_dir": ("candidate_audio_dir", "candidate_audio", None),
     "candidate_screen_cache": (
@@ -125,7 +125,7 @@ class AudioConfig:
     download_workers: int = 8
     history_exclusion_runs: int = 0
     n_clusters: int = 4
-    min_collection_percentile: float = 25.0
+    min_profile_percentile: float = 25.0
     screen_slice_positions: list[float] = field(default_factory=lambda: [0.2, 0.5, 0.8])
     screen_slice_s: float = 20.0
     confirm_top_n: int = 40
@@ -142,7 +142,7 @@ class AudioConfig:
 
 
 @dataclass
-class ScoreConfig:
+class SelectConfig:
     max_per_artist: int = 2
     max_per_label: int = 3
     top_n_export: int = 500
@@ -173,7 +173,7 @@ class AppConfig:
     discogs: DiscogsApiConfig
     profile: ProfileConfig
     discover: DiscoverConfig
-    score: ScoreConfig
+    select: SelectConfig
     audio: AudioConfig
     preferences: PreferencesConfig = field(default_factory=PreferencesConfig)
     repo_root: Path = field(default_factory=lambda: _REPO_ROOT)
@@ -182,7 +182,25 @@ class AppConfig:
     )
 
 
-_KNOWN_SECTIONS = {"paths", "discogs", "profile", "discover", "score", "audio", "preferences"}
+_KNOWN_SECTIONS = {"paths", "discogs", "profile", "discover", "select", "audio", "preferences"}
+
+# Names that were renamed: old YAML names are still read (with a log note), so
+# an older config file keeps working. _RENAMED_SECTIONS maps whole sections;
+# _RENAMED_KEYS maps keys within a section.
+_RENAMED_SECTIONS = {"score": "select"}
+_RENAMED_KEYS = {
+    "paths": {"collection_embeddings": "taste_profile", "recommendations_file": "shortlist_file"},
+    "audio": {"min_collection_percentile": "min_profile_percentile"},
+}
+
+
+def _apply_renames(section: str, raw: dict[str, Any] | None) -> dict[str, Any]:
+    raw = dict(raw or {})
+    for old, new in _RENAMED_KEYS.get(section, {}).items():
+        if old in raw:
+            logger.info("Config %s.%s is now %s.%s (old name still read)", section, old, section, new)
+            raw.setdefault(new, raw.pop(old))
+    return raw
 
 
 def _to_bool(value: Any) -> bool:
@@ -236,7 +254,7 @@ def _section(cls: type[_T], raw: dict[str, Any] | None, name: str, **fixed: Any)
     *fixed* supplies values that never come from YAML (e.g. secrets from the
     environment); those keys are treated as unknown if they appear in YAML.
     """
-    raw = raw or {}
+    raw = _apply_renames(name, raw)
     settable = {f.name: f for f in fields(cls) if f.name not in fixed}
     _warn_unknown(name, set(raw) - set(settable))
     kwargs: dict[str, Any] = dict(fixed)
@@ -252,7 +270,7 @@ def _section(cls: type[_T], raw: dict[str, Any] | None, name: str, **fixed: Any)
 
 
 def _paths(raw: dict[str, Any] | None, data_root: Path) -> PathsConfig:
-    raw = raw or {}
+    raw = _apply_renames("paths", raw)
     yaml_keys = {yaml_key for yaml_key, _, _ in _PATH_DEFAULTS.values()}
     _warn_unknown("paths", set(raw) - yaml_keys)
     resolved: dict[str, Path] = {}
@@ -268,6 +286,10 @@ def load_config(config_path: Path | None = None) -> AppConfig:
     with open(config_path, encoding="utf-8") as f:
         raw: dict[str, Any] = yaml.safe_load(f) or {}
 
+    for old, new in _RENAMED_SECTIONS.items():
+        if old in raw:
+            logger.info("Config section %r is now %r (old name still read)", old, new)
+            raw[new] = {**raw.pop(old), **(raw.get(new) or {})}
     for section in sorted(set(raw) - _KNOWN_SECTIONS):
         logger.warning("Ignoring unknown config section %r", section)
 
@@ -286,7 +308,7 @@ def load_config(config_path: Path | None = None) -> AppConfig:
         ),
         profile=_section(ProfileConfig, raw.get("profile"), "profile"),
         discover=_section(DiscoverConfig, raw.get("discover"), "discover"),
-        score=_section(ScoreConfig, raw.get("score"), "score"),
+        select=_section(SelectConfig, raw.get("select"), "select"),
         audio=_section(AudioConfig, raw.get("audio"), "audio"),
         preferences=_section(PreferencesConfig, raw.get("preferences"), "preferences"),
     )

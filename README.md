@@ -69,45 +69,43 @@ Once the dumps are in place, the vendored [`discogs-xml2db`](https://github.com/
    sqlite3 ~/DiscogsData/db/discogs.sqlite < sqlite/sql/CreateIndexes.sql
    ```
 
-This runs outside `main.py` — `discover` and `score` both read from the resulting `discogs.sqlite` (~60GB with indexes for the full catalog).
+This runs outside `main.py` — `discover` and `select` both read from the resulting `discogs.sqlite` (~60GB with indexes for the full catalog).
 
 **Rough timing** (order-of-magnitude, not precisely benchmarked — varies with connection and hardware): downloading the dumps ~15 min–1 hr, XML→CSV multiple hours, CSV→SQLite another hour+. Budget an afternoon or let it run overnight — you only redo this when refreshing to a newer monthly dump.
 
 ### Step 1: Build your taste profile
 
-Before running `audio_rank` you need a collection embeddings file (`my_collection_embeddings.npz`), generated once from your local music files and re-run only when you add new tracks.
+`audio_rank` scores every candidate by how much it sounds like your **taste profile**: EffNet embeddings of a folder of tracks you pick as representative of what you want more of. A focused set of 20–60 tracks works better than a whole music library, which is usually too broad. Build it once, and rebuild whenever you add or remove tracks:
 
 ```bash
-python scripts/build_collection_profile.py \
-  --mp3-dir /path/to/your/music \
-  --output ~/DiscogsData/embeddings/my_collection_embeddings.npz
+python scripts/build_taste_profile.py --music-dir tech-embedz --force
 ```
 
-It scans `.mp3/.wav/.flac/.aiff/.m4a` files, runs EffNet on each track (mean-pooled to a 1280-d vector), computes the collection centroid, and saves `filenames`/`embeddings`/`centroid` to the `.npz` file.
+It scans `.mp3/.wav/.flac/.aiff/.m4a` files, runs EffNet on each track (mean-pooled to a 1280-d vector), computes the centroid, and saves `filenames`/`embeddings`/`centroid` to the profile file set by `paths.taste_profile` (default `embeddings/tech_embedz.npz`). Keep the folder out of git: audio files are gitignored, and this repo is public.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--mp3-dir` | *(required)* | Folder containing your music files |
+| `--music-dir` | *(required)* | Folder of tracks that define your taste (`--mp3-dir` also works) |
 | `--model` | `$DISCOGS_DATA_ROOT/embeddings/discogs_artist_embeddings-effnet-bs64-1.pb` | Path to EffNet model |
-| `--output` | `$DISCOGS_DATA_ROOT/embeddings/my_collection_embeddings.npz` | Where to write the profile |
-| `--force` | off | Rebuild even if output already exists |
+| `--output` | `paths.taste_profile` from the config | Where to write the profile |
+| `--force` | off | Rebuild even if the output already exists |
 
-`my_collection_embeddings.npz` must contain `embeddings (N, 1280)`, `centroid (1, 1280)`, `filenames (N,)`, and `weights (N,)`. Set `DISCOGS_DATA_ROOT` in `.env` to change the default data directory (default: `~/DiscogsData`).
+With a small, focused profile use `audio.n_clusters: 1`; with a large, varied one, 4. Set `DISCOGS_DATA_ROOT` in `.env` to change the data directory (default: `~/DiscogsData`).
 
-**Rough timing:** CPU-bound EffNet inference, one pass per track — scales with collection size; budget roughly a few tracks per second on a modern laptop CPU (a few hundred tracks: low single-digit minutes). Not precisely benchmarked here since it varies with track length and hardware.
+**Rough timing:** a few tracks per second on a laptop CPU; 30 tracks take well under a minute.
 
 ### Step 2: Run the pipeline
 
 | Stage | Output | Description | Rough time |
 |-------|--------|-------------|------------|
-| `sync_profile` | `profile/releases.json` | Fetches your collection + wantlist via Discogs API | Rate-limited (30 req/min default); a few minutes for a low-thousands collection+wantlist |
+| `sync_profile` | `profile/releases.json` | Fetches your collection + wantlist via Discogs API | Rate-limited (55 req/min); a few minutes for a low-thousands collection+wantlist |
 | `discover` | `exports/candidates.csv` | SQL candidate pool: artist/label affinity, style-matched discovery, and (with the wizard) an explicit preference bucket — 50k rows total, vinyl only, no compilations | **Measured ~2 min** on a ~60GB catalog |
-| `score` | `exports/recommendations.csv` | Filters the pool and fills each bucket's quota under shared artist/label caps, writing the top 100 (`score.top_n_export`) | Not re-benchmarked since it went API-free; local SQLite + pandas only, so fast relative to the stages either side |
-| `audio_rank` | `exports/top10/top10_vN.csv`, `exports/review/review_<date>.md` | Downloads audio, screens every candidate on 30 s excerpts, confirms the best 40 on full tracks, applies the audio floor and have/want caps, returns the top 10 (`audio.top_n_final`) | ~45 min at 500 candidates (estimate from measured stages: Discogs lookups ~9, downloads ~21, embedding ~15) |
+| `select` | `exports/shortlist.csv` | Picks the shortlist for audio: fills each bucket's quota under shared artist/label caps, skipping anything already shown or heard (`select.top_n_export`, 500) | ~2 min; local only |
+| `audio_rank` | `exports/top10/top10_vN.csv`, `exports/review/review_<date>.md` | Downloads audio, screens every candidate on three 20 s slices per track, confirms the best 40 on full tracks, applies the audio floor and have/want caps, returns the top 10 (`audio.top_n_final`) | ~45 min at 500 candidates (estimate from measured stages: Discogs lookups ~9, downloads ~21, embedding ~15) |
 
 "Measured" = timed end-to-end on this project's real ~60GB catalog and collection; everything else is order-of-magnitude and will vary with your hardware/connection/collection size.
 
-**Selection** (`score`) is purely local — no Discogs API calls. There is no blended score: each bucket keeps the ranking signal its own `discover` query produced (artist/label affinity for the affinity bucket, matched-style count for discovery, matched-criteria count for preference), and the stage's job is to fill each bucket's quota under shared artist/label caps and master/work dedup. If one bucket underfills, the others backfill so the export still reaches `top_n_export`. Candidates crediting an artist already in your collection/wantlist are excluded for novelty; labels are deliberately *not* excluded, since owning a label is the signal you want more from it.
+**Selection** (`select`, formerly `score`) is purely local — no Discogs API calls. There is no blended score: each bucket keeps the ranking signal its own `discover` query produced (artist/label affinity for the affinity bucket, share of a release's styles that are yours for discovery, matched-criteria count for preference), and the stage's job is to fill each bucket's quota under shared artist/label caps and master/work dedup. If one bucket underfills, the others backfill so the export still reaches `top_n_export`. Candidates crediting an artist already in your collection/wantlist are excluded for novelty; labels are deliberately *not* excluded, since owning a label is the signal you want more from it.
 
 A hard cap on `have_count` (≤600 owners by default) keeps results underground; there's no cap on `want_count`, since being widely wanted now ranks a record higher rather than ruling it out (see `audio.want_have_weight`). These apply in `audio_rank`, at the final pick, so only the releases actually in contention get looked up.
 
@@ -122,7 +120,7 @@ source .venv/bin/activate
 python3 main.py --list-stages
 
 # Run everything end-to-end
-python3 main.py --through score
+python3 main.py --through select
 python3 main.py audio_rank
 
 # Or stage by stage
@@ -140,7 +138,7 @@ Set up genre/country/year preferences and/or an audio vibe profile interactively
 
 Style/country/year questions only appear when `discover` is in the run; the vibe-profile question only when `audio_rank` is. `y` launches a wizard to pick styles/countries/years to focus on beyond what's already in your collection — learned collection/wantlist affinities always apply regardless. `n`/Enter skips straight through using pure collection-derived affinities. Two flags bypass the question for scripting: `--interactive` (skip straight to the wizard) and `--no-interactive` (skip straight past it, collection-only) — and it's auto-skipped whenever stdin isn't a TTY (cron, CI, piped input), so scripted runs never hang.
 
-Wizard picks get their own **preference bucket** in `discover`: releases matching any of your chosen styles, countries, or years, grouped by how many of those criteria they match. Full matches fill the bucket first; partial matches only fill in if full matches run out (set by `discover.preference_full_match_share`, default `1.0`). It sits alongside the affinity and discovery buckets with its own quota rather than overriding them — with preferences set, the three split the pool evenly three ways — so explicit picks *add* representation for things your collection doesn't already point at instead of becoming the whole run. Picks can also be saved in the `preferences:` section of `config/default.yaml`; they're used whenever the wizard doesn't ask (scheduled runs, `--no-interactive`, or "no" at the prompt), and answering the wizard always overrides them. Since `discover`/`score` cache their output, both are auto-forced to regenerate whenever the wizard sets preferences — otherwise a fresh pick would silently have no effect on cached output. Use plain `--force` to rebuild any stage's cache regardless (e.g. after updating your collection: `sync_profile --force`).
+Wizard picks get their own **preference bucket** in `discover`: releases matching any of your chosen styles, countries, or years, grouped by how many of those criteria they match. Full matches fill the bucket first; partial matches only fill in if full matches run out (set by `discover.preference_full_match_share`, default `1.0`). It sits alongside the affinity and discovery buckets with its own quota rather than overriding them — with preferences set, the three split the pool evenly three ways — so explicit picks *add* representation for things your collection doesn't already point at instead of becoming the whole run. Picks can also be saved in the `preferences:` section of `config/default.yaml`; they're used whenever the wizard doesn't ask (scheduled runs, `--no-interactive`, or "no" at the prompt), and answering the wizard always overrides them. Since `discover`/`select` cache their output, both are auto-forced to regenerate whenever the wizard sets preferences — otherwise a fresh pick would silently have no effect on cached output. Use plain `--force` to rebuild any stage's cache regardless (e.g. after updating your collection: `sync_profile --force`).
 
 #### Output: `top10/top10_vN.csv`
 
@@ -186,7 +184,7 @@ Every tunable lives in `config/default.yaml` — override via environment variab
 | Setting | Default | Effect |
 |---------|---------|--------|
 | `audio.max_have_count` / `max_want_count` | 600 / 0 (off) | Skip releases owned by more than this many Discogs users (keeps it underground). The want cap is off: wanted records rank higher instead. `0` = no cap. |
-| `score.top_n_export` | 500 | Candidates handed to `audio_rank`. Every one is downloaded and screened, so this is the main lever on how long `audio_rank` takes (500 ≈ 45 min) and on how much of the pool the audio step hears. |
+| `select.top_n_export` | 500 | Candidates handed to `audio_rank`. Every one is downloaded and screened, so this is the main lever on how long `audio_rank` takes (500 ≈ 45 min) and on how much of the pool the audio step hears. |
 | `audio.cookies_from_browser` | `chrome` | Browser to pull logged-in YouTube cookies from. Effectively required — see Requirements above. |
 | `discover.candidate_pool_limit` | 50000 | Total candidate pool size. Higher = broader pool, slower `discover`. |
 | `discover.genre` | Electronic | Hard filter on every candidate query — the entire catalog scope. |

@@ -20,7 +20,7 @@ from discogs_recommender.config import (
     DiscoverConfig,
     PathsConfig,
     ProfileConfig,
-    ScoreConfig,
+    SelectConfig,
 )
 from discogs_recommender.recommend.discover import (
     _preference_criteria,
@@ -120,14 +120,14 @@ def _config(tmp_path: Path) -> AppConfig:
         data_root=tmp_path,
         db_path=tmp_path / "db.sqlite",
         embeddings_dir=tmp_path / "embeddings",
-        collection_embeddings=tmp_path / "c.npz",
+        taste_profile=tmp_path / "c.npz",
         candidate_embeddings_cache=tmp_path / "cache.npz",
         effnet_model=tmp_path / "m.pb",
         exports_dir=tmp_path / "exports",
         profile_dir=tmp_path / "profile",
         profile_releases=tmp_path / "profile" / "releases.json",
         candidates_file=tmp_path / "exports" / "candidates.csv",
-        recommendations_file=tmp_path / "exports" / "recs.csv",
+        shortlist_file=tmp_path / "exports" / "recs.csv",
         candidate_audio_dir=tmp_path / "audio",
     )
     return AppConfig(
@@ -135,7 +135,7 @@ def _config(tmp_path: Path) -> AppConfig:
         discogs=DiscogsApiConfig(user_token="x", username="y"),
         profile=ProfileConfig(),
         discover=DiscoverConfig(candidate_pool_limit=1000),
-        score=ScoreConfig(),
+        select=SelectConfig(),
         audio=AudioConfig(),
     )
 
@@ -318,7 +318,7 @@ def test_owned_artists_excluded_in_sql(config: AppConfig) -> None:
 
 
 def test_owned_artists_kept_when_exclusion_disabled(config: AppConfig) -> None:
-    config.score.exclude_owned_artists = False
+    config.select.exclude_owned_artists = False
     df = _run(config)
     assert 18 in df.index
     # Owned artist's own affinity counts once their releases are allowed.

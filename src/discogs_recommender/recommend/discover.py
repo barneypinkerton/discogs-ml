@@ -18,7 +18,7 @@ from discogs_recommender.profile.owned import (
     owned_release_ids,
 )
 from discogs_recommender.profile.sync import load_profile
-from discogs_recommender.recommend.score import preference_tier_quotas
+from discogs_recommender.recommend.select import preference_tier_quotas
 from discogs_recommender.ui.preferences import UserPreferences
 
 logger = logging.getLogger(__name__)
@@ -312,7 +312,7 @@ _OWNED_ARTIST_EXCLUSION = """
 
 def _exclusions(config: AppConfig) -> str:
     """SQL exclusion clauses shared by every bucket query."""
-    if config.score.exclude_owned_artists:
+    if config.select.exclude_owned_artists:
         return _OWNED_EXCLUSION + _OWNED_ARTIST_EXCLUSION
     return _OWNED_EXCLUSION
 

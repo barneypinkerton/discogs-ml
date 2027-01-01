@@ -12,10 +12,10 @@ from discogs_recommender.config import (
     DiscoverConfig,
     PathsConfig,
     ProfileConfig,
-    ScoreConfig,
+    SelectConfig,
 )
 from discogs_recommender.profile.owned import _parse_artist_ids
-from discogs_recommender.recommend.score import select_recommendations
+from discogs_recommender.recommend.select import select_shortlist
 
 
 def _minimal_config() -> AppConfig:
@@ -23,14 +23,14 @@ def _minimal_config() -> AppConfig:
         data_root=Path("/tmp"),
         db_path=Path("/tmp/db.sqlite"),
         embeddings_dir=Path("/tmp/embeddings"),
-        collection_embeddings=Path("/tmp/c.npz"),
+        taste_profile=Path("/tmp/c.npz"),
         candidate_embeddings_cache=Path("/tmp/candidate_cache.npz"),
         effnet_model=Path("/tmp/m.pb"),
         exports_dir=Path("/tmp/exports"),
         profile_dir=Path("/tmp/profile"),
         profile_releases=Path("/tmp/profile/releases.json"),
         candidates_file=Path("/tmp/exports/candidates.csv"),
-        recommendations_file=Path("/tmp/exports/recs.csv"),
+        shortlist_file=Path("/tmp/exports/recs.csv"),
         candidate_audio_dir=Path("/tmp/audio"),
     )
     return AppConfig(
@@ -38,15 +38,15 @@ def _minimal_config() -> AppConfig:
         discogs=DiscogsApiConfig(user_token="x", username="y"),
         profile=ProfileConfig(),
         discover=DiscoverConfig(),
-        score=ScoreConfig(max_per_artist=1, max_per_label=1),
+        select=SelectConfig(max_per_artist=1, max_per_label=1),
         audio=AudioConfig(),
     )
 
 
 def test_artist_cap():
     config = _minimal_config()
-    config.score.max_per_artist = 2
-    config.score.max_per_label = 10
+    config.select.max_per_artist = 2
+    config.select.max_per_label = 10
     df = pd.DataFrame(
         {
             "artist_ids": ["[1]", "[1]", "[1]", "[2]"],
@@ -57,7 +57,7 @@ def test_artist_cap():
             "affinity_score": [4.0, 3.0, 2.0, 1.0],
         }
     )
-    out = select_recommendations(df, config)
+    out = select_shortlist(df, config)
     assert len(out) == 3
     assert (
         sum(_parse_artist_ids(r["artist_ids"])[0] == 1 for _, r in out.iterrows()) == 2
@@ -66,9 +66,9 @@ def test_artist_cap():
 
 def test_dedupes_same_master():
     config = _minimal_config()
-    config.score.top_n_export = 10
-    config.score.max_per_artist = 5
-    config.score.max_per_label = 5
+    config.select.top_n_export = 10
+    config.select.max_per_artist = 5
+    config.select.max_per_label = 5
     df = pd.DataFrame(
         {
             "release_id": [1, 2, 3],
@@ -79,15 +79,15 @@ def test_dedupes_same_master():
             "affinity_score": [3.0, 2.0, 1.0],
         }
     )
-    out = select_recommendations(df, config)
+    out = select_shortlist(df, config)
     assert list(out["release_id"]) == [1, 3]
 
 
 def test_label_cap():
     config = _minimal_config()
-    config.score.top_n_export = 10
-    config.score.max_per_artist = 10
-    config.score.max_per_label = 2
+    config.select.top_n_export = 10
+    config.select.max_per_artist = 10
+    config.select.max_per_label = 2
     df = pd.DataFrame(
         {
             "release_id": [1, 2, 3, 4],
@@ -98,7 +98,7 @@ def test_label_cap():
             "affinity_score": [4.0, 3.0, 2.0, 1.0],
         }
     )
-    out = select_recommendations(df, config)
+    out = select_shortlist(df, config)
     assert len(out) == 3
     assert sum(1 for _, r in out.iterrows() if r["labels"] == ["Same"]) == 2
 
@@ -128,12 +128,12 @@ def _bucketed_frame(n_affinity: int, n_discovery: int) -> pd.DataFrame:
 def test_bucket_quota_split():
     """Both pools deep enough: each gets exactly its proportional share."""
     config = _minimal_config()
-    config.score.top_n_export = 10
-    config.score.max_per_artist = 10
-    config.score.max_per_label = 10
+    config.select.top_n_export = 10
+    config.select.max_per_artist = 10
+    config.select.max_per_label = 10
     config.discover.discovery_pool_fraction = 0.5
 
-    out = select_recommendations(_bucketed_frame(20, 20), config)
+    out = select_shortlist(_bucketed_frame(20, 20), config)
     counts = out["bucket"].value_counts().to_dict()
     assert len(out) == 10
     assert counts == {"affinity": 5, "discovery": 5}
@@ -142,13 +142,13 @@ def test_bucket_quota_split():
 def test_bucket_backfill_when_affinity_short():
     """Affinity pool can't fill its quota, so discovery backfills the gap."""
     config = _minimal_config()
-    config.score.top_n_export = 10
-    config.score.max_per_artist = 10
-    config.score.max_per_label = 10
+    config.select.top_n_export = 10
+    config.select.max_per_artist = 10
+    config.select.max_per_label = 10
     config.discover.discovery_pool_fraction = 0.5
 
     # only 2 affinity rows available against a target of 5
-    out = select_recommendations(_bucketed_frame(2, 20), config)
+    out = select_shortlist(_bucketed_frame(2, 20), config)
     counts = out["bucket"].value_counts().to_dict()
     assert len(out) == 10, "backfill should still reach top_n_export"
     assert counts["affinity"] == 2
@@ -158,12 +158,12 @@ def test_bucket_backfill_when_affinity_short():
 def test_bucket_backfill_when_discovery_short():
     """Mirror case: discovery is thin, affinity backfills."""
     config = _minimal_config()
-    config.score.top_n_export = 10
-    config.score.max_per_artist = 10
-    config.score.max_per_label = 10
+    config.select.top_n_export = 10
+    config.select.max_per_artist = 10
+    config.select.max_per_label = 10
     config.discover.discovery_pool_fraction = 0.5
 
-    out = select_recommendations(_bucketed_frame(20, 3), config)
+    out = select_shortlist(_bucketed_frame(20, 3), config)
     counts = out["bucket"].value_counts().to_dict()
     assert len(out) == 10
     assert counts["discovery"] == 3
@@ -197,12 +197,12 @@ def _three_bucket_frame(n_each: int) -> pd.DataFrame:
 def test_preference_bucket_gets_its_quota():
     """Wizard picks get a reserved share without crowding out the others."""
     config = _minimal_config()
-    config.score.top_n_export = 100
-    config.score.max_per_artist = 10
-    config.score.max_per_label = 10
+    config.select.top_n_export = 100
+    config.select.max_per_artist = 10
+    config.select.max_per_label = 10
     config.discover.discovery_pool_fraction = 0.5
 
-    out = select_recommendations(_three_bucket_frame(100), config)
+    out = select_shortlist(_three_bucket_frame(100), config)
     counts = out["bucket"].value_counts().to_dict()
     assert len(out) == 100
     # Even three-way split; affinity absorbs the rounding remainder.
@@ -212,12 +212,12 @@ def test_preference_bucket_gets_its_quota():
 def test_preference_bucket_absent_leaves_two_way_split():
     """No wizard picks: affinity keeps the slots preference would have taken."""
     config = _minimal_config()
-    config.score.top_n_export = 10
-    config.score.max_per_artist = 10
-    config.score.max_per_label = 10
+    config.select.top_n_export = 10
+    config.select.max_per_artist = 10
+    config.select.max_per_label = 10
     config.discover.discovery_pool_fraction = 0.5
 
-    out = select_recommendations(_bucketed_frame(20, 20), config)
+    out = select_shortlist(_bucketed_frame(20, 20), config)
     counts = out["bucket"].value_counts().to_dict()
     assert len(out) == 10
     assert counts == {"affinity": 5, "discovery": 5}
@@ -226,16 +226,16 @@ def test_preference_bucket_absent_leaves_two_way_split():
 def test_thin_preference_pool_backfills():
     """A preference pool smaller than its quota doesn't shrink the total."""
     config = _minimal_config()
-    config.score.top_n_export = 100
-    config.score.max_per_artist = 10
-    config.score.max_per_label = 10
+    config.select.top_n_export = 100
+    config.select.max_per_artist = 10
+    config.select.max_per_label = 10
     config.discover.discovery_pool_fraction = 0.5
 
     df = _three_bucket_frame(100)
     # only 3 preference rows survive against a quota of 33
     df = df[(df.bucket != "preference") | (df.release_id < 3)].reset_index(drop=True)
 
-    out = select_recommendations(df, config)
+    out = select_shortlist(df, config)
     counts = out["bucket"].value_counts().to_dict()
     assert len(out) == 100, "shortfall must be backfilled from the other pools"
     assert counts["preference"] == 3
@@ -244,9 +244,9 @@ def test_thin_preference_pool_backfills():
 def test_bucket_caps_shared_across_buckets():
     """An artist appearing in both buckets can't get a slot in each."""
     config = _minimal_config()
-    config.score.top_n_export = 10
-    config.score.max_per_artist = 1
-    config.score.max_per_label = 10
+    config.select.top_n_export = 10
+    config.select.max_per_artist = 1
+    config.select.max_per_label = 10
     config.discover.discovery_pool_fraction = 0.5
 
     df = pd.DataFrame(
@@ -265,13 +265,13 @@ def test_bucket_caps_shared_across_buckets():
             },
         ]
     )
-    out = select_recommendations(df, config)
+    out = select_shortlist(df, config)
     assert len(out) == 1, "max_per_artist=1 must bind across both buckets"
     assert out.iloc[0]["release_id"] == 1
 
 
 def test_is_various_only_flags_all_various_credits() -> None:
-    from discogs_recommender.recommend.score import _is_various
+    from discogs_recommender.recommend.select import _is_various
 
     assert _is_various('["Various"]')
     assert _is_various(["Various Artists"])
@@ -301,7 +301,7 @@ def test_is_various_only_flags_all_various_credits() -> None:
     ],
 )
 def test_preference_tier_quotas(available, total, share, expected) -> None:
-    from discogs_recommender.recommend.score import preference_tier_quotas
+    from discogs_recommender.recommend.select import preference_tier_quotas
 
     assert preference_tier_quotas(available, total, share) == expected
 
@@ -309,7 +309,7 @@ def test_preference_tier_quotas(available, total, share, expected) -> None:
 def test_preference_picks_span_match_tiers() -> None:
     """Score must not fill the preference quota top-down by match count."""
     config = _minimal_config()
-    config.score.top_n_export = 30  # 10 per bucket
+    config.select.top_n_export = 30  # 10 per bucket
     config.discover.preference_full_match_share = 0.5
     df = _three_bucket_frame(100)
     pref = df["bucket"] == "preference"
@@ -317,7 +317,7 @@ def test_preference_picks_span_match_tiers() -> None:
     tiers = [3] * 50 + [1] * 50
     df.loc[pref, "preference_match_count"] = tiers
 
-    out = select_recommendations(df, config)
+    out = select_shortlist(df, config)
     picked = out[out["bucket"] == "preference"]["preference_match_count"].tolist()
 
     assert picked == [3] * 5 + [1] * 5
@@ -326,7 +326,7 @@ def test_preference_picks_span_match_tiers() -> None:
 def test_drop_already_seen_skips_shown_and_scored(tmp_path) -> None:
     import numpy as np
     from discogs_recommender.audio.embed import save_embedding_cache
-    from discogs_recommender.recommend.score import _drop_already_seen
+    from discogs_recommender.recommend.select import _drop_already_seen
 
     config = _minimal_config()
     config.paths.exports_dir = tmp_path / "exports"
@@ -337,16 +337,16 @@ def test_drop_already_seen_skips_shown_and_scored(tmp_path) -> None:
     df = pd.DataFrame({"release_id": [1, 2, 3]})
 
     assert list(_drop_already_seen(df, config)["release_id"]) == [3]
-    config.score.skip_audio_scored = False
+    config.select.skip_audio_scored = False
     assert list(_drop_already_seen(df, config)["release_id"]) == [2, 3]
-    config.score.exclude_previously_shown = False
+    config.select.exclude_previously_shown = False
     assert list(_drop_already_seen(df, config)["release_id"]) == [1, 2, 3]
 
 
 def test_screened_only_releases_count_as_already_scored(tmp_path) -> None:
     import numpy as np
     from discogs_recommender.audio.embed import save_embedding_cache
-    from discogs_recommender.recommend.score import _drop_already_seen
+    from discogs_recommender.recommend.select import _drop_already_seen
 
     config = _minimal_config()
     config.paths.exports_dir = tmp_path / "exports"
@@ -358,12 +358,12 @@ def test_screened_only_releases_count_as_already_scored(tmp_path) -> None:
 
 def test_other_pressings_of_shown_records_are_dropped(tmp_path) -> None:
     import sqlite3
-    from discogs_recommender.recommend.score import _drop_already_seen
+    from discogs_recommender.recommend.select import _drop_already_seen
 
     config = _minimal_config()
     config.paths.exports_dir = tmp_path / "exports"
     config.paths.candidate_embeddings_cache = tmp_path / "full.npz"
-    config.score.skip_audio_scored = False
+    config.select.skip_audio_scored = False
     (tmp_path / "exports" / "top10").mkdir(parents=True)
     pd.DataFrame({"release_id": [10341], "artists": ['["Mr. C", "Robert Owens"]'],
                   "title": ["A Thing Called Love"]}).to_csv(tmp_path / "exports/top10/top10_v15.csv", index=False)
@@ -382,7 +382,7 @@ def test_other_pressings_of_shown_records_are_dropped(tmp_path) -> None:
 
 
 def test_blank_names_never_count_as_the_same_record() -> None:
-    from discogs_recommender.recommend.score import _name_work_key
+    from discogs_recommender.recommend.select import _name_work_key
 
     assert _name_work_key("[]", "") is None
     assert _name_work_key('["Mr. C"]', None) is None
