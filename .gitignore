@@ -37,3 +37,6 @@ tech-embedz/
 *.flac
 *.aiff
 *.m4a
+
+# Local working note, deliberately not committed.
+docs/HANDOVER.md
