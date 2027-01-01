@@ -39,7 +39,7 @@ INFO discogs_recommender.audio.rank: Wrote top 10 audio-ranked recommendations t
 def test_run_summary_reads_old_and_new_stage_names() -> None:
     t = nb.run_summary(RUN).set_index("stage")["this run"]
     assert t["sync_profile"] == "collection 196 · wantlist 157"
-    assert t["discover"] == "candidate pool 44246"
+    assert t["discover"] == "candidate pool 44,246"
     assert "already shown 95" in t["select"] and "shortlist 500" in t["select"]  # logged as "score"
     assert "with audio 296" in t["audio_rank"] and "final list 10" in t["audio_rank"]
     assert nb.logged_final_list(RUN) == Path("/x/top10_v21.csv")
@@ -61,3 +61,16 @@ def test_keeper_tables_count_kept_picks(tmp_path: Path) -> None:
     k = nb.keeper_tables(tmp_path, [{"release_id": 1}, {"release_id": 2}])
     assert len(k["picks"]) == 3  # lists before v15 are ignored
     assert k["by_route"].loc["affinity", "kept"] == 1 and k["by_route"].loc["discovery", "kept %"] == 100
+
+
+def test_clean_name_drops_discogs_suffix_only() -> None:
+    assert nb.clean_name("Border Patrol (3)") == "Border Patrol"
+    assert nb.clean_name("Mr. C") == "Mr. C"
+    assert nb.clean_name("Brothers (original mix)") == "Brothers (original mix)"
+
+
+
+def test_cover_art_is_empty_without_a_picture(tmp_path: Path) -> None:
+    assert nb.cover_art(tmp_path / "missing.mp3") == ""
+    (tmp_path / "noart.mp3").write_bytes(b"not really audio")
+    assert nb.cover_art(tmp_path / "noart.mp3") == ""
