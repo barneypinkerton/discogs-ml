@@ -33,6 +33,14 @@ class EmailSettings:
     recipient: str
 
 
+def release_year(value) -> str:
+    """'2000-05-01', 2000 or 2000.0 -> '2000'; missing (None/NaN/'') -> ''."""
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return ""
+    text = str(value)
+    return text[:4] if text[:4].isdigit() else ""
+
+
 def email_settings() -> EmailSettings | None:
     """Read Gmail settings from the environment (.env); None if not set up."""
     sender = os.environ.get("GMAIL_ADDRESS", "").strip()
@@ -124,7 +132,7 @@ def build_review_email(
     plain, rows = [f"{n} new records from this week's run.", ""], []
     for i, r in enumerate(top.to_dict("records"), start=1):
         artist, title = _text(r.get("artists")), str(r.get("title", ""))
-        meta = " · ".join(x for x in (_text(r.get("labels")), str(r.get("released") or "")[:4],
+        meta = " · ".join(x for x in (_text(r.get("labels")), release_year(r.get("released")),
                                       _text(r.get("country"))) if x)
         pct = r.get("audio_percentile")
         match = "" if pct is None or pd.isna(pct) else f"{float(pct):.0f}%"

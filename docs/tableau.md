@@ -3,27 +3,34 @@
 Two dashboards built from the recommender's data, styled to match my Apple Music dashboards:
 **Vinyl DNA** (what I collect) and **Discoveries** (what the weekly run finds and what I keep).
 
+## The workbook
+
+```
+python scripts/export_for_tableau.py
+```
+
+This writes the CSVs and builds **`Discogs Taste Analysis.twbx`** in `$DISCOGS_DATA_ROOT/tableau/`,
+with the CSVs packaged inside, so it opens anywhere, including Tableau Public. Both dashboards below are
+already built (`report/twbx.py`). Re-run the script after a weekly run and reopen the file. Rebuilding
+overwrites the .twbx, so if you customise it in Tableau, *Save As* under another name first.
+
 ## Data
 
-```
-python scripts/export_for_tableau.py        # writes $DISCOGS_DATA_ROOT/tableau/*.csv
-```
-
-Re-run after each weekly run, then *Data → Refresh All Extracts*. Connect all five files as one
-data source and relate them on `release_id` (releases ↔ release_styles ↔ picks). `profile_tracks`
-and `runs` stand alone.
+Each CSV is its own data source in the workbook. To combine them in your own sheets, relate them on
+`release_id` (releases ↔ release_styles ↔ picks). `profile_tracks` and `runs` stand alone.
 
 | File | Grain | Key fields |
 |---|---|---|
 | `releases.csv` | record in my collection or wantlist | title, artist, label, year, decade, source, weight |
 | `release_styles.csv` | record × style | style, source, weight |
 | `profile_tracks.csv` | taste-profile track | rank, artist, track, similarity, x, y, typical |
-| `picks.csv` | record on a weekly top-10 list | version, list_date, rank, profile, route, audio_percentile, have, want, want_per_have, kept, image_url |
+| `picks.csv` | record on a weekly top-10 list | version, list_date, rank, profile, route, audio_percentile, have, want, want_per_have, kept (1/0), outcome, image_url |
 | `runs.csv` | weekly run × stage × milestone | run_date, stage, milestone, value |
 
 `weight` is 1 for the collection and 1.5 for the wantlist (same as the notebook), so use
 `SUM([weight])` rather than a record count. In `picks.csv`, filter `in_keeper_stats = True` for keep
-rates: lists before v15 came from early versions of the pipeline.
+rates (`yes`/`no`): lists before v15 came from early versions of the pipeline. `top_style`, `top10_style`
+and `top_label` flag the top styles and labels by weight, for filtering.
 
 ## Style (taken from *Apple Music Historical Analysis.twbx*)
 

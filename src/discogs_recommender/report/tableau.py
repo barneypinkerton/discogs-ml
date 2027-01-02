@@ -42,11 +42,24 @@ def releases_tables(releases: list[dict], *, wantlist_weight: float = 1.5) -> tu
             "source": r.get("source"), "weight": w,
             "discogs_url": f"https://www.discogs.com/release/{r['release_id']}",
         })
-        styles += [{"release_id": r["release_id"], "style": s, "source": r.get("source"), "weight": w}
+        styles += [{"release_id": r["release_id"], "style": s, "source": r.get("source"), "weight": w,
+                    "year": year, "decade": f"{year // 10 * 10}s" if year else None}
                    for s in r.get("styles") or []]
     df = pd.DataFrame(rows)
     df["year"] = df["year"].astype("Int64")
-    return df, pd.DataFrame(styles)
+    df["top_label"] = _top(df, "label", 15)
+    st = pd.DataFrame(styles, columns=["release_id", "style", "source", "weight", "year", "decade"])
+    st["year"] = st["year"].astype("Int64")
+    st["top_style"] = _top(st, "style", 15)
+    st["top10_style"] = _top(st, "style", 10)
+    return df, st
+
+
+def _top(df: pd.DataFrame, col: str, n: int) -> pd.Series:
+    """'yes' for rows whose ``col`` is among the n with the most weight (ties broken by name)."""
+    totals = df[df[col].astype(bool)].groupby(col)["weight"].sum().reset_index()
+    best = set(totals.sort_values(["weight", col], ascending=[False, True]).head(n)[col])
+    return df[col].isin(best).map({True: "yes", False: "no"})
 
 
 def picks_table(exports_dir: Path, releases: list[dict], *, first_list: int = 15) -> pd.DataFrame:
@@ -57,7 +70,8 @@ def picks_table(exports_dir: Path, releases: list[dict], *, first_list: int = 15
     want = pd.to_numeric(t["want_count"], errors="coerce").astype("Int64")
     out = pd.DataFrame({
         "version": t["version"], "list_date": t["list_date"], "rank": t["rank"],
-        "profile": t["profile"], "in_keeper_stats": t["version"] >= first_list,
+        "profile": t["profile"],
+        "in_keeper_stats": (t["version"] >= first_list).map({True: "yes", False: "no"}),
         "route": t["bucket"], "release_id": t["release_id"], "title": t["title"],
         "artist": t["artists"].map(_names), "label": t["labels"].map(lambda v: _names(v).split(", ")[0]),
         "styles": t["styles"].map(_names), "country": t.get("country"),
@@ -65,7 +79,8 @@ def picks_table(exports_dir: Path, releases: list[dict], *, first_list: int = 15
         "audio_percentile": t.get("audio_percentile"), "audio_similarity": t.get("audio_sim"),
         "have": have, "want": want,
         "want_per_have": (want / have.where(have > 0)).astype(float).round(2),
-        "kept": t["kept"], "image_url": t.get("image_url"), "discogs_url": t.get("discogs_url"),
+        "kept": t["kept"].astype(int), "outcome": t["kept"].map({True: "kept", False: "passed"}),
+        "image_url": t.get("image_url"), "discogs_url": t.get("discogs_url"),
         "youtube_url": t.get("youtube_url"),
     })
     return out
@@ -90,7 +105,8 @@ def export(cfg, out_dir: Path) -> dict[str, int]:
     rel, styles = releases_tables(releases)
     sims = nb.map_coordinates(nb.profile_similarities(cfg.paths.taste_profile).drop(columns="file"))
     sims.insert(0, "rank", range(1, len(sims) + 1))
-    sims["typical"] = sims["rank"] <= 3
+    sims["typical"] = (sims["rank"] <= 3).map({True: "yes", False: "no"})
+    sims["map_label"] = sims["track"].str.replace(r"\s*[\(\[].*$", "", regex=True).where(sims["rank"] <= 3, "")
     tables = {
         "releases.csv": rel,
         "release_styles.csv": styles,

@@ -72,3 +72,10 @@ def test_failure_email_carries_the_end_of_the_log(settings, tmp_path: Path) -> N
     log.write_text("\n".join(f"line {i}" for i in range(100)) + "\nRuntimeError: boom\n")
     body = re_.build_failure_email(log, settings, lines=5).get_content()
     assert "RuntimeError: boom" in body and "line 0\n" not in body
+
+
+def test_release_year_skips_missing_values() -> None:
+    from discogs_recommender.report.review_email import release_year
+
+    assert [release_year(v) for v in ("2000-05-01", 2000, 2000.0, float("nan"), None, "")] == \
+        ["2000", "2000", "2000", "", "", ""]

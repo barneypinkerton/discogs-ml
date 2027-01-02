@@ -63,7 +63,7 @@ LOG_START=$(wc -l <"$LOG")
 # job in a brief maintenance wake; without this the run only progressed in
 # ~45 s bursts every 15 min and took 5.5 hours on 25 Dec.
 /usr/bin/caffeinate -i "$PY" main.py --through audio_rank --force --no-interactive >>"$LOG" 2>&1
-status=$?
+run_status=$?  # not "status": that is read-only in zsh and killed the script here on 25 Dec and 1 Jan
 
 # The list this run wrote (named review_<date>.md, or _2, _3 if one exists
 # from earlier today), read from this run's own log lines only.
@@ -74,7 +74,7 @@ TOP10="$(tail -n +"$((LOG_START + 1))" "$LOG" | sed -n 's/.*Wrote top [0-9]* aud
 # Email the list (or the failure) too: notifications are easy to miss. An
 # email problem is logged but never changes the run's exit status.
 # Email first, then the (fire-and-forget) notification.
-if [[ $status -eq 0 && -n "$REVIEW" && -f "$REVIEW" ]]; then
+if [[ $run_status -eq 0 && -n "$REVIEW" && -f "$REVIEW" ]]; then
   count=$(grep -c '^## ' "$REVIEW")
   /usr/bin/caffeinate -i "$PY" scripts/email_review.py ${TOP10:+--top10 "$TOP10"} >>"$LOG" 2>&1 \
     || echo "WARNING: emailing the review list failed (see above)" >>"$LOG"
@@ -84,5 +84,5 @@ else
     || echo "WARNING: emailing the failure notice failed (see above)" >>"$LOG"
   notify "Discogs weekly run failed" "See $LOG"
 fi
-echo "=== finished $(date) (exit $status) ===" >>"$LOG"
-exit $status
+echo "=== finished $(date) (exit $run_status) ===" >>"$LOG"
+exit $run_status

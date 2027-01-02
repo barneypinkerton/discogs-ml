@@ -21,6 +21,7 @@ from discogs_recommender.audio.embed import (
     load_embedding_cache,
     save_embedding_cache,
 )
+from discogs_recommender.report.review_email import release_year
 from discogs_recommender.urls import discogs_release_url
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,7 @@ class TasteProfile:
 
     centroids: np.ndarray  # (k, dim)
     own_scores: np.ndarray  # (n_tracks,) sorted ascending
+
 
 
 def _unit(x: np.ndarray) -> np.ndarray:
@@ -652,7 +654,7 @@ def write_review_list(top: pd.DataFrame, path: Path, *, today: date | None = Non
     for i, row in enumerate(top.to_dict("records"), start=1):
         meta = " · ".join(
             x for x in (
-                _as_text(row.get("labels")), str(row.get("released") or "")[:4],
+                _as_text(row.get("labels")), release_year(row.get("released")),
                 _as_text(row.get("country")),
             ) if x
         )
